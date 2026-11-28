@@ -36,9 +36,7 @@ import asyncio
 import json
 import logging
 import os
-import shutil
 import sqlite3
-import subprocess
 import uuid
 from contextlib import suppress
 from dataclasses import asdict, dataclass
@@ -193,7 +191,6 @@ class AutopilotOptions:
     video_backend: str | None = None
     resolution: str | None = None
     ratio: str | None = None
-    tail_anchor: bool = False
     max_segment_seconds: int = 30
     max_retries: int = 2
     max_concurrent_videos: int = 4
@@ -230,7 +227,6 @@ class AutopilotOptions:
                 str(data["resolution"]).strip() if data.get("resolution") else None
             ),
             ratio=str(data["ratio"]).strip() if data.get("ratio") else None,
-            tail_anchor=bool(data.get("tail_anchor", False)),
             max_segment_seconds=max(5, min(60, int(data.get("max_segment_seconds") or 30))),
             max_retries=max(0, min(5, int(data.get("max_retries", 2)))),
             max_concurrent_videos=max(
@@ -592,6 +588,50 @@ class ProjectAutopilotStore:
         finally:
             conn.close()
 
+    def check_and_renew_lease(
+        self,
+        run_id: str,
+        owner_token: str,
+        *,
+        lease_seconds: float = LEASE_SECONDS,
+        now: float | None = None,
+    ) -> EpisodeAutopilotRun | None:
+        """Verify active run & lease ownership in one connection; only write when lease < 50% remaining."""
+        current = _now_ts() if now is None else float(now)
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM episode_autopilot_runs WHERE run_id=?",
+                (run_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            if (
+                str(row["status"]) not in ACTIVE_AUTOPILOT_STATUSES
+                or str(row["owner_token"] or "") != owner_token
+                or float(row["lease_expires_at"] or 0.0) <= current
+            ):
+                return None
+            remaining = float(row["lease_expires_at"] or 0.0) - current
+            if remaining < lease_seconds * 0.5:
+                cursor = conn.execute(
+                    """
+                    UPDATE episode_autopilot_runs
+                    SET lease_expires_at=?
+                    WHERE run_id=?
+                      AND status IN ('phase1_running', 'phase2_running')
+                      AND owner_token=?
+                      AND lease_expires_at>?
+                    """,
+                    (current + lease_seconds, run_id, owner_token, current),
+                )
+                conn.commit()
+                if cursor.rowcount != 1:
+                    return None
+            return self._row(row)
+        finally:
+            conn.close()
+
     def release_lease(self, run_id: str, owner_token: str) -> None:
         if not self.db_path.exists():
             return
@@ -688,158 +728,6 @@ class ActiveAutopilotProjectIndex:
             return [(str(r["project_id"]), Path(str(r["state_dir"]))) for r in rows]
         finally:
             conn.close()
-
-
-# ── Tail-anchor frame extraction & binding ───────────────────────────────────
-
-
-def _find_returned_last_frame(
-    output_dir: Path,
-    episode: int,
-    beat_num: int,
-    task_result: dict[str, Any] | None = None,
-) -> Path | None:
-    if isinstance(task_result, dict):
-        reported = str(task_result.get("last_frame_path") or "").strip()
-        if reported:
-            candidate = Path(reported)
-            if candidate.exists() and candidate.stat().st_size > 0:
-                return candidate
-    base = (
-        Path(output_dir)
-        / "videos"
-        / "beats"
-        / f"ep{int(episode):03d}"
-        / "returned_last_frames"
-        / f"beat_{int(beat_num):02d}"
-    )
-    for suffix in (".png", ".jpg", ".jpeg", ".webp"):
-        candidate = base.with_suffix(suffix)
-        if candidate.exists() and candidate.stat().st_size > 0:
-            return candidate
-    return None
-
-
-def _extract_video_last_frame_ffmpeg(video_path: Path, dest_path: Path) -> Path | None:
-    if not video_path.exists() or video_path.stat().st_size <= 0:
-        return None
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = dest_path.with_name(f".tmp_{dest_path.name}")
-    try:
-        proc = subprocess.run(
-            [
-                "ffmpeg",
-                "-y",
-                "-sseof",
-                "-0.15",
-                "-i",
-                str(video_path),
-                "-update",
-                "1",
-                "-frames:v",
-                "1",
-                str(tmp_path),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
-        if proc.returncode == 0 and tmp_path.exists() and tmp_path.stat().st_size > 0:
-            tmp_path.replace(dest_path)
-            return dest_path
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("ffmpeg last-frame extraction failed for %s: %s", video_path, exc)
-    finally:
-        if tmp_path.exists():
-            with suppress(OSError):
-                tmp_path.unlink()
-    return None
-
-
-async def resolve_or_extract_beat_last_frame(
-    *,
-    output_dir: Path,
-    episode: int,
-    beat_num: int,
-    task_result: dict[str, Any] | None = None,
-) -> Path | None:
-    """Resolve provider-returned last frame, falling back to ffmpeg extraction."""
-    found = _find_returned_last_frame(output_dir, episode, beat_num, task_result)
-    if found is not None:
-        return found
-    from novelvideo.utils.path_resolver import PathResolver
-
-    video_path = PathResolver(str(output_dir), episode).video(beat_num)
-    fallback_dest = (
-        Path(output_dir)
-        / "videos"
-        / "beats"
-        / f"ep{int(episode):03d}"
-        / "returned_last_frames"
-        / f"beat_{int(beat_num):02d}.png"
-    )
-    return await asyncio.to_thread(_extract_video_last_frame_ffmpeg, video_path, fallback_dest)
-
-
-def _write_tail_frame_as_next_first_frame(source_path: Path, target_path: Path) -> Path:
-    """Atomically write ``source_path`` into ``target_path`` (PNG)."""
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = target_path.with_name(f".tmp_{uuid.uuid4().hex}_{target_path.name}")
-    try:
-        if source_path.suffix.lower() == ".png":
-            shutil.copy2(source_path, tmp_path)
-        else:
-            from PIL import Image
-
-            with Image.open(source_path) as img:
-                img.convert("RGB").save(tmp_path, format="PNG")
-        tmp_path.replace(target_path)
-        return target_path
-    finally:
-        if tmp_path.exists():
-            with suppress(OSError):
-                tmp_path.unlink()
-
-
-async def bind_tail_frame_to_next_beat(
-    *,
-    store: Any,
-    output_dir: Path,
-    state_dir: Path,
-    episode: int,
-    next_beat: dict[str, Any],
-    tail_frame_path: Path,
-) -> Path:
-    """Bind Beat N's tail frame as Beat N+1's opening anchor (@图片1)."""
-    from novelvideo.seedance2_i2v.models import (
-        default_seedance2_ratio_for_state_dir,
-        dump_seedance2_config,
-        parse_seedance2_config,
-    )
-    from novelvideo.utils.path_resolver import PathResolver
-
-    next_beat_num = int(next_beat.get("beat_number") or 0)
-    paths = PathResolver(str(output_dir), episode)
-    dest_frame = paths.frame(next_beat_num)
-    await asyncio.to_thread(_write_tail_frame_as_next_first_frame, tail_frame_path, dest_frame)
-
-    default_ratio = default_seedance2_ratio_for_state_dir(Path(state_dir))
-    cfg = parse_seedance2_config(
-        next_beat.get("seedance2_config_json"),
-        default_ratio=default_ratio,
-    )
-    cfg.s9_include_first_frame = True
-    cfg.s9_tail_anchor = True
-    updated_json = dump_seedance2_config(cfg)
-    next_beat["seedance2_config_json"] = updated_json
-    if hasattr(store, "update_beat_asset"):
-        await store.update_beat_asset(
-            episode_number=episode,
-            beat_number=next_beat_num,
-            seedance2_config_json=updated_json,
-        )
-    return dest_frame
 
 
 # ── Internal control exceptions ──────────────────────────────────────────────
@@ -1282,10 +1170,8 @@ class EpisodeAutopilotCoordinator:
         run_id: str,
         owner_token: str,
     ) -> EpisodeAutopilotRun:
-        run = store.get_by_run_id(run_id)
-        if run is None or run.status not in ACTIVE_AUTOPILOT_STATUSES:
-            raise _RunInterrupted()
-        if not store.renew_lease(run_id, owner_token):
+        run = store.check_and_renew_lease(run_id, owner_token)
+        if run is None:
             raise _RunInterrupted()
         return run
 
@@ -2239,7 +2125,6 @@ class EpisodeAutopilotCoordinator:
                     "config": {
                         "generation_mode": "s9",
                         "max_segment_seconds": opts.max_segment_seconds,
-                        "tail_anchor": opts.tail_anchor,
                     },
                     "output_dir": str(output_dir),
                 },
@@ -2302,7 +2187,6 @@ class EpisodeAutopilotCoordinator:
                         "episode": ep_num,
                         "beat_numbers": missing_prompt_beats,
                         "only_missing": True,
-                        "s9_tail_anchor": opts.tail_anchor,
                         "output_dir": str(output_dir),
                     },
                     label=f"第 {ep_num} 集视频提示词生成",
@@ -2322,7 +2206,7 @@ class EpisodeAutopilotCoordinator:
                 finally:
                     await sql.close()
 
-        # Step 2.3: Batch Video Generation (Parallel OR Tail-Anchor Chain)
+        # Step 2.3: Batch Video Generation (Bounded Concurrency + Beat Failure Isolation)
         paths = PathResolver(str(output_dir), ep_num)
         target_set = set(opts.target_beat_numbers)
         ordered_beats = [
@@ -2347,24 +2231,17 @@ class EpisodeAutopilotCoordinator:
             run.run_id,
             owner_token,
             step="video_generation",
-            message=(
-                f"第 {ep_num} 集视频生成中（{completed_count}/{total_beats}"
-                + ("，尾帧锚点接力模式" if opts.tail_anchor else "")
-                + "）..."
-            ),
+            message=f"第 {ep_num} 集视频生成中（{completed_count}/{total_beats}）...",
             extra={
                 "video_progress": {
                     "completed": completed_count,
                     "total": total_beats,
                     "failed": 0,
-                    "tail_anchor": opts.tail_anchor,
                 }
             },
         )
 
-        async def _generate_one_beat(
-            beat_num: int, *, return_last_frame: bool | None = None
-        ) -> tuple[bool, TaskState | None, str]:
+        async def _generate_one_beat(beat_num: int) -> tuple[bool, TaskState | None, str]:
             attempt = 0
             while True:
                 self._assert_active(store, run.run_id, owner_token)
@@ -2376,8 +2253,6 @@ class EpisodeAutopilotCoordinator:
                     req_kwargs["resolution"] = opts.resolution
                 if opts.ratio:
                     req_kwargs["ratio"] = opts.ratio
-                if return_last_frame is not None:
-                    req_kwargs["return_last_frame"] = return_last_frame
                 single_req = SingleVideoRequest(**req_kwargs)
 
                 async def _dispatch() -> dict[str, Any]:
@@ -2440,136 +2315,58 @@ class EpisodeAutopilotCoordinator:
                 return False, terminal, err
 
         if pending_beats:
-            if opts.tail_anchor:
-                # Sequential tail-anchor chain: Beat k -> extract/bind last frame -> Beat k+1
-                beat_by_num = {int(b.get("beat_number") or 0): b for b in ordered_beats}
-                ordered_nums = [int(b.get("beat_number") or 0) for b in ordered_beats]
-                pending_set = {int(b.get("beat_number") or 0) for b in pending_beats}
+            sem = asyncio.Semaphore(opts.max_concurrent_videos)
+            progress_lock = asyncio.Lock()
 
-                prev_tail_frame: Path | None = None
-                for idx, beat_num in enumerate(ordered_nums):
-                    is_last = idx + 1 == len(ordered_nums)
-                    if beat_num not in pending_set:
-                        # Already generated: grab its tail frame so the next pending beat can chain!
-                        if not is_last:
-                            prev_tail_frame = await resolve_or_extract_beat_last_frame(
-                                output_dir=output_dir,
-                                episode=ep_num,
-                                beat_num=beat_num,
-                            )
-                        continue
-
-                    if prev_tail_frame is not None and idx > 0:
-                        chain_sql = await self._open_project_sqlite(ctx)
-                        try:
-                            await bind_tail_frame_to_next_beat(
-                                store=chain_sql,
-                                output_dir=output_dir,
-                                state_dir=ctx.state_dir,
-                                episode=ep_num,
-                                next_beat=beat_by_num[beat_num],
-                                tail_frame_path=prev_tail_frame,
-                            )
-                        finally:
-                            await chain_sql.close()
-
-                    ok, terminal, err = await _generate_one_beat(
-                        beat_num,
-                        return_last_frame=(not is_last),
-                    )
-                    if not ok:
-                        cat, retryable, _is_fatal = classify_autopilot_error(err)
-                        failed_beats.append(
-                            {
-                                "kind": "single_video",
-                                "beat_number": beat_num,
-                                "error": err,
-                                "category": cat,
-                                "retryable": retryable,
-                            }
-                        )
-                        # In tail-anchor chain mode, Beat k+1 depends on Beat k's tail frame;
-                        # stop the chain cleanly at Beat k so user fixes Beat k and resumes.
-                        break
-
-                    completed_count += 1
-                    if not is_last:
-                        prev_tail_frame = await resolve_or_extract_beat_last_frame(
-                            output_dir=output_dir,
-                            episode=ep_num,
-                            beat_num=beat_num,
-                            task_result=(terminal.result if terminal else None),
-                        )
-                    self._update_progress(
-                        store,
-                        run.run_id,
-                        owner_token,
-                        step="video_generation",
-                        message=f"尾帧接力完成 Beat {beat_num}（{completed_count}/{total_beats}）",
-                        extra={
-                            "video_progress": {
-                                "completed": completed_count,
-                                "total": total_beats,
-                                "failed": len(failed_beats),
-                                "tail_anchor": True,
-                            }
-                        },
-                    )
-            else:
-                # Standard parallel mode with bounded concurrency + beat failure isolation
-                sem = asyncio.Semaphore(opts.max_concurrent_videos)
-                progress_lock = asyncio.Lock()
-
-                async def _parallel_worker(beat_num: int) -> None:
-                    nonlocal completed_count, fatal_error
+            async def _parallel_worker(beat_num: int) -> None:
+                nonlocal completed_count, fatal_error
+                if fatal_error is not None:
+                    return
+                async with sem:
                     if fatal_error is not None:
                         return
-                    async with sem:
-                        if fatal_error is not None:
-                            return
-                        ok, _terminal, err = await _generate_one_beat(beat_num)
-                        async with progress_lock:
-                            if ok:
-                                completed_count += 1
-                            else:
-                                cat, retryable, is_fatal = classify_autopilot_error(err)
-                                failed_beats.append(
-                                    {
-                                        "kind": "single_video",
-                                        "beat_number": beat_num,
-                                        "error": err,
-                                        "category": cat,
-                                        "retryable": retryable,
-                                    }
-                                )
-                                if is_fatal:
-                                    fatal_error = err
-                            self._update_progress(
-                                store,
-                                run.run_id,
-                                owner_token,
-                                step="video_generation",
-                                message=(
-                                    f"第 {ep_num} 集视频生成中（已完成 {completed_count}/{total_beats}"
-                                    + (f"，失败 {len(failed_beats)}" if failed_beats else "")
-                                    + "）..."
-                                ),
-                                extra={
-                                    "video_progress": {
-                                        "completed": completed_count,
-                                        "total": total_beats,
-                                        "failed": len(failed_beats),
-                                        "tail_anchor": False,
-                                    }
-                                },
+                    ok, _terminal, err = await _generate_one_beat(beat_num)
+                    async with progress_lock:
+                        if ok:
+                            completed_count += 1
+                        else:
+                            cat, retryable, is_fatal = classify_autopilot_error(err)
+                            failed_beats.append(
+                                {
+                                    "kind": "single_video",
+                                    "beat_number": beat_num,
+                                    "error": err,
+                                    "category": cat,
+                                    "retryable": retryable,
+                                }
                             )
+                            if is_fatal:
+                                fatal_error = err
+                        self._update_progress(
+                            store,
+                            run.run_id,
+                            owner_token,
+                            step="video_generation",
+                            message=(
+                                f"第 {ep_num} 集视频生成中（已完成 {completed_count}/{total_beats}"
+                                + (f"，失败 {len(failed_beats)}" if failed_beats else "")
+                                + "）..."
+                            ),
+                            extra={
+                                "video_progress": {
+                                    "completed": completed_count,
+                                    "total": total_beats,
+                                    "failed": len(failed_beats),
+                                }
+                            },
+                        )
 
-                await asyncio.gather(
-                    *(
-                        _parallel_worker(int(b.get("beat_number") or 0))
-                        for b in pending_beats
-                    )
+            await asyncio.gather(
+                *(
+                    _parallel_worker(int(b.get("beat_number") or 0))
+                    for b in pending_beats
                 )
+            )
 
         if failed_beats:
             failed_nums = ", ".join(

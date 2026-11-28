@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { Film, Link2, Loader2, Mic2 } from "lucide-react";
+import { Film, Loader2, Mic2 } from "lucide-react";
 
 import { useAudioBillingQuote, useGenerateAudio } from "@/lib/queries/audio";
 import { useBatchGenerateEpisodeVideos } from "@/lib/queries/autopilot";
@@ -128,31 +128,34 @@ export function BatchBar({
 
   const generateAudio = useGenerateAudio(project, episode);
   const batchVideos = useBatchGenerateEpisodeVideos(project, episode);
-  const [tailAnchorChain, setTailAnchorChain] = useState(false);
   const missingVideoCount = useMemo(
     () => beats.filter((beat) => !beat.video_url).length,
     [beats],
   );
+  const showEpisodeAudioEntry = SHOW_EPISODE_AUDIO_ENTRY && spineTemplate !== "drama";
   const episodeAudioRevision = useMemo(
     () =>
-      beats
-        .map((beat) =>
-          [
-            beat.beat_number,
-            beat.audio_type,
-            beat.speaker,
-            beat.audio_url,
-            beat.narration_segment,
-          ].join(":"),
-        )
-        .join(","),
-    [beats],
+      showEpisodeAudioEntry
+        ? beats
+            .map((beat) =>
+              [
+                beat.beat_number,
+                beat.audio_type,
+                beat.speaker,
+                beat.audio_url,
+                beat.narration_segment,
+              ].join(":"),
+            )
+            .join(",")
+        : "",
+    [beats, showEpisodeAudioEntry],
   );
   const episodeAudioBillingQuote = useAudioBillingQuote(
     project,
     episode,
     { mode: "sync_changed" },
     episodeAudioRevision,
+    showEpisodeAudioEntry,
   );
   const videoBackends = useVideoBackends(project);
 
@@ -219,7 +222,6 @@ export function BatchBar({
         only_missing: true,
         video_backend: videoBackend,
         ratio: aspectRatio,
-        tail_anchor: tailAnchorChain,
       });
       if (res.ok === false) {
         showError(
@@ -229,14 +231,6 @@ export function BatchBar({
         return;
       }
       const data = res.data;
-      if (data.tail_anchor_chain) {
-        toast.success(
-          t("episode.workbench.batch.tailChainStarted", {
-            count: data.target_beats?.length ?? missingVideoCount,
-          }),
-        );
-        return;
-      }
       const enqueuedCount = data.enqueued?.length ?? 0;
       const deferredCount = data.deferred_beats?.length ?? 0;
       const errCount = data.errors?.length ?? 0;
@@ -280,40 +274,18 @@ export function BatchBar({
         <span className="hidden h-5 w-px shrink-0 bg-border/75 lg:block" aria-hidden />
 
         <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => setTailAnchorChain((v) => !v)}
-            className={cn(
-              TOOLBAR_CONTROL_CLASS,
-              "inline-flex items-center",
-              tailAnchorChain &&
-                "border-primary/45 bg-primary/12 text-primary hover:bg-primary/15 hover:text-primary",
-            )}
-            title={t("episode.workbench.batch.tailAnchorTooltip")}
-          >
-            <Link2 className="size-3" />
-            {t("episode.workbench.batch.tailAnchor")}
-          </button>
           <Button
             size="sm"
             variant="ghost"
             disabled={batchVideos.isPending || missingVideoCount === 0}
             onClick={() => {
               askConfirm(
-                tailAnchorChain
-                  ? t("episode.workbench.batch.genMissingVideosChainTitle", {
-                      count: missingVideoCount,
-                    })
-                  : t("episode.workbench.batch.genMissingVideosParallelTitle", {
-                      count: missingVideoCount,
-                    }),
-                tailAnchorChain
-                  ? t("episode.workbench.batch.genMissingVideosChainDesc", {
-                      count: missingVideoCount,
-                    })
-                  : t("episode.workbench.batch.genMissingVideosParallelDesc", {
-                      count: missingVideoCount,
-                    }),
+                t("episode.workbench.batch.genMissingVideosParallelTitle", {
+                  count: missingVideoCount,
+                }),
+                t("episode.workbench.batch.genMissingVideosParallelDesc", {
+                  count: missingVideoCount,
+                }),
                 handleBatchGenMissingVideos,
                 false,
               );
@@ -336,7 +308,7 @@ export function BatchBar({
 
         <div className="flex min-w-0 flex-wrap items-center gap-4">
           {/* 精品剧 (spine_template === "drama") 把解说烘进渲染视频，没有独立音频阶段 —— 隐藏「生成全集音频」 */}
-          {SHOW_EPISODE_AUDIO_ENTRY && spineTemplate !== "drama" && (
+          {showEpisodeAudioEntry && (
           <Tooltip>
             <TooltipTrigger
               delay={150}

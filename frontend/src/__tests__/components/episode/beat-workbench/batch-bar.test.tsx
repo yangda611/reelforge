@@ -44,22 +44,31 @@ beforeAll(async () => {
   });
 });
 
-vi.mock("@/lib/queries/audio", () => ({
-  useAudioBillingQuote: () => ({
+const audioBillingQuoteSpy = vi.fn((..._args: unknown[]) => ({
+  data: {
+    ok: true,
     data: {
-      ok: true,
-      data: {
-        beat_numbers: [1, 2, 3],
-        quantity: 3,
-        unit_cost: 6,
-        cost: 18,
-        display: "18",
-        prereq_errors: [],
-      },
+      beat_numbers: [1, 2, 3],
+      quantity: 3,
+      unit_cost: 6,
+      cost: 18,
+      display: "18",
+      prereq_errors: [],
     },
-    error: null,
-  }),
+  },
+  error: null,
+}));
+
+vi.mock("@/lib/queries/audio", () => ({
+  useAudioBillingQuote: (...args: unknown[]) => audioBillingQuoteSpy(...args),
   useGenerateAudio: () => ({
+    mutateAsync: vi.fn(),
+    isPending: false,
+  }),
+}));
+
+vi.mock("@/lib/queries/autopilot", () => ({
+  useBatchGenerateEpisodeVideos: () => ({
     mutateAsync: vi.fn(),
     isPending: false,
   }),
@@ -154,11 +163,19 @@ describe("BatchBar", () => {
     ["narrated" as const, "huimeng_seedance-2.0-fast"],
     ["drama" as const, "seedance"],
   ])(
-    "hides whole-episode audio from the batch toolbar (%s / %s)",
+    "hides whole-episode audio from the batch toolbar and disables billing quote (%s / %s)",
     (spineTemplate, videoBackend) => {
+      audioBillingQuoteSpy.mockClear();
       renderBar({ spineTemplate, videoBackend });
 
       expect(screen.queryByRole("button", { name: "生成音频" })).not.toBeInTheDocument();
+      expect(audioBillingQuoteSpy).toHaveBeenCalledWith(
+        "demo",
+        1,
+        { mode: "sync_changed" },
+        "",
+        false,
+      );
     },
   );
 });

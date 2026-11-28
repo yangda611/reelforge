@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
-import { useMemo, useState, type SyntheticEvent } from "react";
+import { useMemo, type SyntheticEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
   AlertTriangle,
   CheckCircle2,
-  Link2,
   Loader2,
   Pause,
   Play,
@@ -71,13 +70,6 @@ export function EpisodeAutopilotBar({
   const pauseAutopilot = usePauseEpisodeAutopilot(project);
   const cancelAutopilot = useCancelEpisodeAutopilot(project);
 
-  const [tailAnchorOverride, setTailAnchorOverride] = useState<boolean | null>(
-    null,
-  );
-  const effectiveTailAnchor =
-    tailAnchorOverride ?? Boolean(run?.options?.tail_anchor);
-  const toggleTailAnchor = () => setTailAnchorOverride(!effectiveTailAnchor);
-
   const busy =
     startAutopilot.isPending ||
     continueAutopilot.isPending ||
@@ -91,7 +83,6 @@ export function EpisodeAutopilotBar({
         body: {
           mode: "two_stage",
           start_phase: "phase1",
-          tail_anchor: effectiveTailAnchor,
         },
       });
       if (res.ok === false) {
@@ -108,7 +99,7 @@ export function EpisodeAutopilotBar({
     try {
       const res = await continueAutopilot.mutateAsync({
         episode,
-        body: { tail_anchor: effectiveTailAnchor },
+        body: {},
       });
       if (res.ok === false) {
         toast.error(backendErrorToastMessage(res.error, t));
@@ -161,20 +152,6 @@ export function EpisodeAutopilotBar({
           <span>{t("episode.autopilot.idleDesc")}</span>
         </div>
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={toggleTailAnchor}
-            className={cn(
-              "inline-flex h-7 items-center gap-1 rounded-[7px] border px-2 text-[11px] transition-colors",
-              effectiveTailAnchor
-                ? "border-primary/45 bg-primary/12 text-primary"
-                : "border-white/10 bg-transparent text-muted-foreground hover:text-foreground",
-            )}
-            title={t("episode.autopilot.tailAnchorTooltip")}
-          >
-            <Link2 className="size-3" />
-            {t("episode.autopilot.tailAnchor")}
-          </button>
           <Button
             type="button"
             size="sm"
@@ -280,7 +257,6 @@ export function EpisodeAutopilotBar({
               completed: videoProg.completed,
               total: videoProg.total,
             })}
-            {videoProg.tail_anchor ? t("episode.autopilot.tailAnchorTag") : ""}
           </span>
         )}
 
@@ -294,23 +270,6 @@ export function EpisodeAutopilotBar({
       </div>
 
       <div className="flex shrink-0 items-center gap-2">
-        {(review || paused || completed) && (
-          <button
-            type="button"
-            onClick={toggleTailAnchor}
-            className={cn(
-              "inline-flex h-7 items-center gap-1 rounded-[7px] border px-2 text-[11px] transition-colors",
-              effectiveTailAnchor
-                ? "border-primary/45 bg-primary/12 text-primary"
-                : "border-white/10 bg-transparent text-muted-foreground hover:text-foreground",
-            )}
-            title={t("episode.autopilot.tailAnchorTooltip")}
-          >
-            <Link2 className="size-3" />
-            {t("episode.autopilot.tailAnchor")}
-          </button>
-        )}
-
         {review && (
           <Button
             type="button"
@@ -576,7 +535,6 @@ export function BatchAutopilotBar({
 }) {
   const { t } = useTranslation();
   const batchStart = useBatchStartAutopilot(project);
-  const [tailAnchor, setTailAnchor] = useState(false);
 
   const runByEp = useMemo(() => {
     const map = new Map<number, AutopilotRun>();
@@ -617,7 +575,6 @@ export function BatchAutopilotBar({
         episodes: startableEpisodes,
         mode: "two_stage",
         start_phase: "phase1",
-        tail_anchor: tailAnchor,
       });
       if (res.ok === false) {
         toast.error(backendErrorToastMessage(res.error, t));
@@ -655,20 +612,6 @@ export function BatchAutopilotBar({
       </div>
 
       <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={() => setTailAnchor((v) => !v)}
-          className={cn(
-            "inline-flex h-7 items-center gap-1 rounded-[7px] border px-2 text-[11px] transition-colors",
-            tailAnchor
-              ? "border-primary/45 bg-primary/12 text-primary"
-              : "border-white/10 bg-transparent text-muted-foreground hover:text-foreground",
-          )}
-          title={t("episode.autopilot.tailAnchorTooltip")}
-        >
-          <Link2 className="size-3" />
-          {t("episode.autopilot.tailAnchor")}
-        </button>
         <Button
           type="button"
           size="sm"

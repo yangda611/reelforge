@@ -69,6 +69,7 @@ export function useTasks(filter?: UseTasksFilter) {
       }
       return 30000;
     },
+    refetchIntervalInBackground: false,
     // Scoped consumers pass a filter so the 2s-5s poll doesn't cause them to
     // re-derive on every unrelated task change. TanStack Query's structural
     // sharing keeps the filtered output identity stable when the filtered

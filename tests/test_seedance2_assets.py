@@ -1078,3 +1078,31 @@ def test_s9_passive_closed_door_in_scene_layout_does_not_attach_reverse_master(t
     assert scene_keys == ["scene:艾莉森公寓客厅_狼藉版"]
 
 
+def test_read_seedance2_image_size_streams_jpeg_and_invalidates_cache_on_change(
+    tmp_path, monkeypatch
+):
+    from PIL import Image
+
+    from novelvideo.seedance2_i2v import assets as assets_mod
+
+    img_path = tmp_path / "portrait.jpg"
+    Image.new("RGB", (640, 360), color=(10, 20, 30)).save(img_path, format="JPEG")
+
+    parse_calls = 0
+    real_read_jpeg = assets_mod._read_jpeg_size
+
+    def counting_read_jpeg(path):
+        nonlocal parse_calls
+        parse_calls += 1
+        return real_read_jpeg(path)
+
+    monkeypatch.setattr(assets_mod, "_read_jpeg_size", counting_read_jpeg)
+
+    assert assets_mod.read_seedance2_image_size(img_path) == (640, 360)
+    assert assets_mod.read_seedance2_image_size(img_path) == (640, 360)
+    assert parse_calls == 1
+
+    # Rewrite with different dimensions -> stat key changes -> cache invalidates cleanly.
+    Image.new("RGB", (960, 540), color=(40, 50, 60)).save(img_path, format="JPEG")
+    assert assets_mod.read_seedance2_image_size(img_path) == (960, 540)
+    assert parse_calls == 2

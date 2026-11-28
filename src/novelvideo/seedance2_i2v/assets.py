@@ -103,36 +103,63 @@ def _identity_ids_from_visual_markers(beat: dict[str, Any]) -> list[str]:
     return _unique_strings(re.findall(r"\{\{([^}]+)\}\}", _text(beat.get("visual_description"))))
 
 
+def _open_readonly_project_db(project_output: Path) -> sqlite3.Connection | None:
+    db_path = _character_db_path(project_output)
+    if not db_path.exists():
+        return None
+    try:
+        return sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return None
+
+
+def _parse_json_str_list(raw: Any) -> list[str] | None:
+    try:
+        parsed = json.loads(raw or "[]")
+    except (TypeError, json.JSONDecodeError):
+        return None
+    if not isinstance(parsed, list):
+        return None
+    return _unique_strings(parsed)
+
+
+def _load_sqlite_beat_detected_from_conn(
+    conn: sqlite3.Connection,
+    *,
+    episode: int,
+    beat_number: int,
+) -> tuple[list[str] | None, list[str] | None]:
+    try:
+        row = conn.execute(
+            "SELECT detected_identities_json, detected_props_json FROM beats "
+            "WHERE episode_number = ? AND beat_number = ?",
+            (int(episode), int(beat_number)),
+        ).fetchone()
+    except sqlite3.Error:
+        return None, None
+    if not row:
+        return None, None
+    return _parse_json_str_list(row[0]), _parse_json_str_list(row[1])
+
+
 def _load_sqlite_detected_identities(
     project_output: Path,
     *,
     episode: int,
     beat_number: int,
 ) -> list[str] | None:
-    db_path = _character_db_path(project_output)
-    if not db_path.exists():
+    conn = _open_readonly_project_db(project_output)
+    if conn is None:
         return None
     try:
-        conn = sqlite3.connect(db_path)
-        try:
-            row = conn.execute(
-                "SELECT detected_identities_json FROM beats "
-                "WHERE episode_number = ? AND beat_number = ?",
-                (int(episode), int(beat_number)),
-            ).fetchone()
-        finally:
-            conn.close()
-    except sqlite3.Error:
-        return None
-    if not row:
-        return None
-    try:
-        parsed = json.loads(row[0] or "[]")
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(parsed, list):
-        return None
-    return _unique_strings(parsed)
+        identities, _ = _load_sqlite_beat_detected_from_conn(
+            conn,
+            episode=episode,
+            beat_number=beat_number,
+        )
+        return identities
+    finally:
+        conn.close()
 
 
 def _load_sqlite_detected_props(
@@ -141,30 +168,18 @@ def _load_sqlite_detected_props(
     episode: int,
     beat_number: int,
 ) -> list[str] | None:
-    db_path = _character_db_path(project_output)
-    if not db_path.exists():
+    conn = _open_readonly_project_db(project_output)
+    if conn is None:
         return None
     try:
-        conn = sqlite3.connect(db_path)
-        try:
-            row = conn.execute(
-                "SELECT detected_props_json FROM beats "
-                "WHERE episode_number = ? AND beat_number = ?",
-                (int(episode), int(beat_number)),
-            ).fetchone()
-        finally:
-            conn.close()
-    except sqlite3.Error:
-        return None
-    if not row:
-        return None
-    try:
-        parsed = json.loads(row[0] or "[]")
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(parsed, list):
-        return None
-    return _unique_strings(parsed)
+        _, props = _load_sqlite_beat_detected_from_conn(
+            conn,
+            episode=episode,
+            beat_number=beat_number,
+        )
+        return props
+    finally:
+        conn.close()
 
 
 def resolve_beat_identity_ids(
@@ -172,16 +187,20 @@ def resolve_beat_identity_ids(
     *,
     project_output: Path | None = None,
     episode: int | None = None,
+    sqlite_detected: list[str] | None = None,
+    skip_sqlite: bool = False,
 ) -> list[str]:
     candidates: list[Any] = []
-    if project_output is not None and episode is not None:
-        sqlite_detected = _load_sqlite_detected_identities(
+    if sqlite_detected is not None:
+        candidates.extend(sqlite_detected)
+    elif not skip_sqlite and project_output is not None and episode is not None:
+        loaded = _load_sqlite_detected_identities(
             Path(project_output),
             episode=int(episode),
             beat_number=int(beat.get("beat_number") or 0),
         )
-        if sqlite_detected is not None:
-            candidates.extend(sqlite_detected)
+        if loaded is not None:
+            candidates.extend(loaded)
 
     detected = beat.get("detected_identities") or beat.get("detected_identities_json") or []
     if isinstance(detected, str):
@@ -200,16 +219,20 @@ def resolve_beat_prop_ids(
     *,
     project_output: Path | None = None,
     episode: int | None = None,
+    sqlite_detected: list[str] | None = None,
+    skip_sqlite: bool = False,
 ) -> list[str]:
     candidates: list[Any] = []
-    if project_output is not None and episode is not None:
-        sqlite_detected = _load_sqlite_detected_props(
+    if sqlite_detected is not None:
+        candidates.extend(sqlite_detected)
+    elif not skip_sqlite and project_output is not None and episode is not None:
+        loaded = _load_sqlite_detected_props(
             Path(project_output),
             episode=int(episode),
             beat_number=int(beat.get("beat_number") or 0),
         )
-        if sqlite_detected is not None:
-            candidates.extend(sqlite_detected)
+        if loaded is not None:
+            candidates.extend(loaded)
 
     detected = beat.get("detected_props") or beat.get("detected_props_json") or []
     if isinstance(detected, str):
@@ -254,19 +277,15 @@ def _prop_asset_path(project_output: Path, prop_id: str) -> Path:
     return canonical_prop_reference_path(project_output, prop_id)
 
 
-def _load_sqlite_episode_prop_menu(project_output: Path, episode: int) -> list[dict[str, Any]]:
-    db_path = _character_db_path(project_output)
-    if not db_path.exists():
-        return []
+def _load_sqlite_episode_prop_menu_from_conn(
+    conn: sqlite3.Connection,
+    episode: int,
+) -> list[dict[str, Any]]:
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        try:
-            row = conn.execute(
-                "SELECT prop_menu_json FROM episodes WHERE number = ?",
-                (int(episode),),
-            ).fetchone()
-        finally:
-            conn.close()
+        row = conn.execute(
+            "SELECT prop_menu_json FROM episodes WHERE number = ?",
+            (int(episode),),
+        ).fetchone()
     except sqlite3.Error:
         return []
     if not row:
@@ -276,6 +295,16 @@ def _load_sqlite_episode_prop_menu(project_output: Path, episode: int) -> list[d
     except json.JSONDecodeError:
         return []
     return [item for item in parsed if isinstance(item, dict)] if isinstance(parsed, list) else []
+
+
+def _load_sqlite_episode_prop_menu(project_output: Path, episode: int) -> list[dict[str, Any]]:
+    conn = _open_readonly_project_db(project_output)
+    if conn is None:
+        return []
+    try:
+        return _load_sqlite_episode_prop_menu_from_conn(conn, episode)
+    finally:
+        conn.close()
 
 
 def _truthy_flag(value: Any) -> bool:
@@ -460,40 +489,66 @@ def _read_png_size(path: Path) -> tuple[int, int] | None:
     return None
 
 
+_IMAGE_SIZE_CACHE_MAX = 2048
+_image_size_cache: dict[tuple[str, int, int], tuple[int, int] | None] = {}
+
+
 def _read_jpeg_size(path: Path) -> tuple[int, int] | None:
     try:
         with path.open("rb") as handle:
-            data = handle.read()
+            if handle.read(2) != b"\xff\xd8":
+                return None
+            while True:
+                byte = handle.read(1)
+                if not byte:
+                    return None
+                if byte != b"\xff":
+                    continue
+                marker_byte = handle.read(1)
+                while marker_byte == b"\xff":
+                    marker_byte = handle.read(1)
+                if not marker_byte:
+                    return None
+                marker = marker_byte[0]
+                if marker in {0x00, 0x01, 0xD8} or 0xD0 <= marker <= 0xD7:
+                    continue
+                if marker in {0xD9, 0xDA}:
+                    return None
+                length_bytes = handle.read(2)
+                if len(length_bytes) < 2:
+                    return None
+                segment_length = int.from_bytes(length_bytes, "big")
+                if segment_length < 2:
+                    return None
+                if 0xC0 <= marker <= 0xCF and marker not in {0xC4, 0xC8, 0xCC}:
+                    if segment_length < 7:
+                        return None
+                    sof_header = handle.read(5)
+                    if len(sof_header) < 5:
+                        return None
+                    height = int.from_bytes(sof_header[1:3], "big")
+                    width = int.from_bytes(sof_header[3:5], "big")
+                    return width, height
+                handle.seek(segment_length - 2, 1)
     except OSError:
         return None
-    if not data.startswith(b"\xff\xd8"):
-        return None
-    index = 2
-    while index + 9 < len(data):
-        if data[index] != 0xFF:
-            index += 1
-            continue
-        marker = data[index + 1]
-        index += 2
-        if marker in {0xD8, 0xD9}:
-            continue
-        if index + 2 > len(data):
-            return None
-        segment_length = int.from_bytes(data[index : index + 2], "big")
-        if segment_length < 2 or index + segment_length > len(data):
-            return None
-        if 0xC0 <= marker <= 0xCF and marker not in {0xC4, 0xC8, 0xCC}:
-            if segment_length >= 7:
-                height = int.from_bytes(data[index + 3 : index + 5], "big")
-                width = int.from_bytes(data[index + 5 : index + 7], "big")
-                return width, height
-            return None
-        index += segment_length
-    return None
 
 
 def read_seedance2_image_size(path: Path) -> tuple[int, int] | None:
-    return _read_png_size(path) or _read_jpeg_size(path)
+    try:
+        resolved = path.resolve()
+        st = resolved.stat()
+        cache_key: tuple[str, int, int] | None = (str(resolved), st.st_mtime_ns, st.st_size)
+    except OSError:
+        cache_key = None
+    if cache_key is not None and cache_key in _image_size_cache:
+        return _image_size_cache[cache_key]
+    size = _read_png_size(path) or _read_jpeg_size(path)
+    if cache_key is not None:
+        if len(_image_size_cache) >= _IMAGE_SIZE_CACHE_MAX:
+            _image_size_cache.clear()
+        _image_size_cache[cache_key] = size
+    return size
 
 
 def validate_seedance2_reference_image(path: Path) -> str:
@@ -608,17 +663,14 @@ def validate_seedance2_reference_audio(path: Path) -> tuple[str, str]:
     return "", ""
 
 
-def _load_sqlite_characters(project_output: Path) -> list[NovelCharacter]:
-    db_path = _character_db_path(project_output)
-    if not db_path.exists():
-        return []
+def _load_sqlite_characters_from_conn(conn: sqlite3.Connection) -> list[NovelCharacter]:
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        prev_factory = conn.row_factory
         conn.row_factory = sqlite3.Row
         try:
             rows = conn.execute("SELECT * FROM characters").fetchall()
         finally:
-            conn.close()
+            conn.row_factory = prev_factory
     except sqlite3.Error:
         return []
 
@@ -671,17 +723,24 @@ def _load_sqlite_characters(project_output: Path) -> list[NovelCharacter]:
     return characters
 
 
-def _load_sqlite_props(project_output: Path) -> list[NovelProp]:
-    db_path = _character_db_path(project_output)
-    if not db_path.exists():
+def _load_sqlite_characters(project_output: Path) -> list[NovelCharacter]:
+    conn = _open_readonly_project_db(project_output)
+    if conn is None:
         return []
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        return _load_sqlite_characters_from_conn(conn)
+    finally:
+        conn.close()
+
+
+def _load_sqlite_props_from_conn(conn: sqlite3.Connection) -> list[NovelProp]:
+    try:
+        prev_factory = conn.row_factory
         conn.row_factory = sqlite3.Row
         try:
             rows = conn.execute("SELECT * FROM props").fetchall()
         finally:
-            conn.close()
+            conn.row_factory = prev_factory
     except sqlite3.Error:
         return []
 
@@ -702,6 +761,48 @@ def _load_sqlite_props(project_output: Path) -> list[NovelProp]:
         except (TypeError, ValueError, json.JSONDecodeError):
             continue
     return props
+
+
+def _load_sqlite_props(project_output: Path) -> list[NovelProp]:
+    conn = _open_readonly_project_db(project_output)
+    if conn is None:
+        return []
+    try:
+        return _load_sqlite_props_from_conn(conn)
+    finally:
+        conn.close()
+
+
+def load_seedance2_project_catalog(
+    project_output: Path,
+    episode: int,
+    *,
+    characters: list[Any] | None = None,
+    props: list[Any] | None = None,
+    prop_menu: list[Any] | None = None,
+) -> tuple[list[Any], list[Any], list[Any]]:
+    """Load missing characters/props/prop_menu via at most ONE read-only SQLite connection."""
+    need_chars = characters is None
+    need_props = props is None
+    need_menu = prop_menu is None
+    resolved_characters = list(characters) if characters is not None else []
+    resolved_props = list(props) if props is not None else []
+    resolved_prop_menu = list(prop_menu) if prop_menu is not None else []
+    if not (need_chars or need_props or need_menu):
+        return resolved_characters, resolved_props, resolved_prop_menu
+    conn = _open_readonly_project_db(project_output)
+    if conn is None:
+        return resolved_characters, resolved_props, resolved_prop_menu
+    try:
+        if need_chars:
+            resolved_characters = _load_sqlite_characters_from_conn(conn)
+        if need_props:
+            resolved_props = _load_sqlite_props_from_conn(conn)
+        if need_menu:
+            resolved_prop_menu = _load_sqlite_episode_prop_menu_from_conn(conn, episode)
+    finally:
+        conn.close()
+    return resolved_characters, resolved_props, resolved_prop_menu
 
 
 def _character_db_path(project_output: Path) -> Path:
@@ -1010,6 +1111,7 @@ def build_seedance2_project_assets(
     state_dir: str | Path,
     next_beat: dict[str, Any] | None = None,
     characters: list[Any] | None = None,
+    props: list[Any] | None = None,
     prop_menu: list[Any] | None = None,
 ) -> list[Seedance2ResolvedAsset]:
     """Resolve project assets in the order used for Seedance 2.0 requests."""
@@ -1189,15 +1291,30 @@ def build_seedance2_project_assets(
             required=not s9_mode,
         )
 
-    resolved_characters = (
-        list(characters) if characters is not None else _load_sqlite_characters(project_output)
-    )
-    resolved_props = _load_sqlite_props(project_output)
-    resolved_prop_menu = (
-        list(prop_menu)
-        if prop_menu is not None
-        else _load_sqlite_episode_prop_menu(project_output, episode)
-    )
+    resolved_characters: list[Any] = list(characters) if characters is not None else []
+    resolved_props: list[Any] = list(props) if props is not None else []
+    resolved_prop_menu: list[Any] = list(prop_menu) if prop_menu is not None else []
+    sqlite_detected_identities: list[str] | None = None
+    sqlite_detected_props: list[str] | None = None
+    conn = _open_readonly_project_db(project_output)
+    if conn is not None:
+        try:
+            if characters is None:
+                resolved_characters = _load_sqlite_characters_from_conn(conn)
+            if props is None:
+                resolved_props = _load_sqlite_props_from_conn(conn)
+            if prop_menu is None:
+                resolved_prop_menu = _load_sqlite_episode_prop_menu_from_conn(conn, episode)
+            if beat_num > 0:
+                sqlite_detected_identities, sqlite_detected_props = (
+                    _load_sqlite_beat_detected_from_conn(
+                        conn,
+                        episode=episode,
+                        beat_number=beat_num,
+                    )
+                )
+        finally:
+            conn.close()
 
     s9_subshots = (
         beat.get("s9_subshots") or parse_s9_subshots(beat.get("s9_subshots_json"))
@@ -1215,6 +1332,8 @@ def build_seedance2_project_assets(
         beat,
         project_output=project_output,
         episode=episode,
+        sqlite_detected=sqlite_detected_identities,
+        skip_sqlite=True,
     ):
         if identity_id not in identity_ids:
             identity_ids.append(identity_id)
@@ -1249,6 +1368,8 @@ def build_seedance2_project_assets(
         beat,
         project_output=project_output,
         episode=episode,
+        sqlite_detected=sqlite_detected_props,
+        skip_sqlite=True,
     ):
         if prop_id not in prop_ids:
             prop_ids.append(prop_id)

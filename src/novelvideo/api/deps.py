@@ -5,6 +5,7 @@
 """
 
 import contextlib
+import inspect
 import re
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -141,7 +142,7 @@ def may_run_asset_repair(ctx: ProjectContext | None) -> bool:
 
 
 def validate_project_name(name: str):
-    """验证项目名称格式。
+    r"""验证项目名称格式。
 
     显示名允许 Unicode（中文等）：``\w`` 在 str 上按 Unicode 匹配中文
     字母/数字/下划线。项目名同时是磁盘目录段——Linux 文件系统可直接用
@@ -342,6 +343,16 @@ cognee_store_scope = asynccontextmanager(_make_cognee_store_scope)
 #: 它同时透传 ``load_graph_state``：只读 beats 的路径传 ``False``，省掉三次整表
 #: 读出来的角色/分集/道具缓存水合。
 sqlite_store_for_context_scope = asynccontextmanager(_make_sqlite_store_for_context_scope)
+
+
+async def close_store_quietly(store: Any) -> None:
+    """Safely close a SQLiteStore / CogneeStore (or ignore fake test stores without close)."""
+    close = getattr(store, "close", None)
+    if not callable(close):
+        return
+    result = close()
+    if inspect.isawaitable(result):
+        await result
 
 
 async def get_sqlite_store(

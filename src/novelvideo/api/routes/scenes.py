@@ -22,6 +22,7 @@ from novelvideo.api.upload_workers import (
     scene_upload_lock,
 )
 from novelvideo.api.deps import (
+    close_store_quietly,
     may_run_asset_repair,
     make_sqlite_store_for_context,
     make_static_url_for_context,
@@ -889,9 +890,12 @@ async def list_scenes(
     ctx, _username, _project_name, project_dir, _output_dir, store = (
         await _resolve_scene_project(project, user, required_role="viewer")
     )
-    if may_run_asset_repair(ctx):
-        await _heal_path_unsafe_scene_names(store, project_dir)
-    scenes = await store.list_scenes()
+    try:
+        if may_run_asset_repair(ctx):
+            await _heal_path_unsafe_scene_names(store, project_dir)
+        scenes = await store.list_scenes()
+    finally:
+        await close_store_quietly(store)
     scenes_by_name = {
         scene.name: scene for scene in scenes if str(scene.name or "").strip()
     }
@@ -949,7 +953,10 @@ async def preview_scene_plate(
     _ctx, _username, _project_name, project_dir, _output_dir, store = (
         await _resolve_scene_project(project, user, required_role="viewer")
     )
-    scene_records = await store.list_scenes()
+    try:
+        scene_records = await store.list_scenes()
+    finally:
+        await close_store_quietly(store)
     resolved_scene_name, time_baked = resolve_scene_plate_from_records(
         scene_id,
         variant_id,
@@ -992,7 +999,10 @@ async def get_scene_pano_manifest(
     ctx, _username, _project_name, project_dir, _output_dir, store = (
         await _resolve_scene_project(project, user, required_role="viewer")
     )
-    scene = await _require_scene(store, name)
+    try:
+        scene = await _require_scene(store, name)
+    finally:
+        await close_store_quietly(store)
     if scene is None:
         return {"ok": False, "error": f"Scene '{name}' not found"}
     manifest = build_pano_viewer_manifest(
@@ -1016,7 +1026,10 @@ async def update_scene_pano_correction(
     ctx, _username, _project_name, project_dir, _output_dir, store = (
         await _resolve_scene_project(project, user, required_role="editor")
     )
-    scene = await _require_scene(store, name)
+    try:
+        scene = await _require_scene(store, name)
+    finally:
+        await close_store_quietly(store)
     if scene is None:
         return {"ok": False, "error": f"Scene '{name}' not found"}
     stage_manifest.set_pano_correction(
@@ -1044,7 +1057,10 @@ async def get_scene_director_stage_manifest(
     ctx, _username, _project_name, project_dir, _output_dir, store = (
         await _resolve_scene_project(project, user, required_role="viewer")
     )
-    scene = await _require_scene(store, name)
+    try:
+        scene = await _require_scene(store, name)
+    finally:
+        await close_store_quietly(store)
     if scene is None:
         return {"ok": False, "error": f"Scene '{name}' not found"}
     manifest = build_director_stage_manifest(
@@ -1068,7 +1084,10 @@ async def save_scene_director_world(
     ctx, _username, _project_name, project_dir, _output_dir, store = (
         await _resolve_scene_project(project, user, required_role="editor")
     )
-    scene = await _require_scene(store, name)
+    try:
+        scene = await _require_scene(store, name)
+    finally:
+        await close_store_quietly(store)
     if scene is None:
         return {"ok": False, "error": f"Scene '{name}' not found"}
     snapshot = body.get("snapshot")
@@ -1113,7 +1132,10 @@ async def save_scene_director_world_source(
     ctx, _username, _project_name, project_dir, _output_dir, store = (
         await _resolve_scene_project(project, user, required_role="editor")
     )
-    scene = await _require_scene(store, name)
+    try:
+        scene = await _require_scene(store, name)
+    finally:
+        await close_store_quietly(store)
     if scene is None:
         return {"ok": False, "error": f"Scene '{name}' not found"}
     snapshot = body.get("snapshot")
@@ -1158,7 +1180,10 @@ async def clear_scene_director_world(
     _ctx, _username, _project_name, project_dir, _output_dir, store = (
         await _resolve_scene_project(project, user, required_role="editor")
     )
-    scene = await _require_scene(store, name)
+    try:
+        scene = await _require_scene(store, name)
+    finally:
+        await close_store_quietly(store)
     if scene is None:
         return {"ok": False, "error": f"Scene '{name}' not found"}
     body = body or {}
@@ -1179,44 +1204,47 @@ async def create_scene(
     ctx, username, project_name, project_dir, _output_dir, store = (
         await _resolve_scene_project(project, user)
     )
-    # 在查重之前消毒：留到 add_scene 再改名的话，两个只差斜杠的名字会双双通过查重，
-    # 后写的那个把先写的静默覆盖掉。
-    name = path_safe_asset_name(
-        _compose_scene_asset_name(
-            body.name,
-            body.base_scene_id,
-            body.variant_id,
-            body.time_of_day,
+    try:
+        # 在查重之前消毒：留到 add_scene 再改名的话，两个只差斜杠的名字会双双通过查重，
+        # 后写的那个把先写的静默覆盖掉。
+        name = path_safe_asset_name(
+            _compose_scene_asset_name(
+                body.name,
+                body.base_scene_id,
+                body.variant_id,
+                body.time_of_day,
+            )
         )
-    )
-    if not name:
-        return {"ok": False, "error": "Scene name is required"}
-    existing = await store.get_scene(name)
-    if existing is not None:
-        return {"ok": False, "error": f"Scene '{name}' already exists"}
+        if not name:
+            return {"ok": False, "error": "Scene name is required"}
+        existing = await store.get_scene(name)
+        if existing is not None:
+            return {"ok": False, "error": f"Scene '{name}' already exists"}
 
-    scene = NovelScene(
-        name=name,
-        aliases=body.aliases,
-        scene_type=body.scene_type,
-        base_scene_id=body.base_scene_id.strip(),
-        variant_id=body.variant_id.strip(),
-        time_of_day=body.time_of_day.strip(),
-        environment_prompt=body.environment_prompt,
-        variant_prompt=body.variant_prompt,
-        description=body.description,
-        spatial_layout_image=body.spatial_layout_image,
-        notes=body.notes,
-    )
-    await store.add_scene(scene)
-    return {
-        "ok": True,
-        "data": _scene_payload(
-            scene,
-            ctx=ctx,
-            project_dir=project_dir,
-        ),
-    }
+        scene = NovelScene(
+            name=name,
+            aliases=body.aliases,
+            scene_type=body.scene_type,
+            base_scene_id=body.base_scene_id.strip(),
+            variant_id=body.variant_id.strip(),
+            time_of_day=body.time_of_day.strip(),
+            environment_prompt=body.environment_prompt,
+            variant_prompt=body.variant_prompt,
+            description=body.description,
+            spatial_layout_image=body.spatial_layout_image,
+            notes=body.notes,
+        )
+        await store.add_scene(scene)
+        return {
+            "ok": True,
+            "data": _scene_payload(
+                scene,
+                ctx=ctx,
+                project_dir=project_dir,
+            ),
+        }
+    finally:
+        await close_store_quietly(store)
 
 
 @router.patch("/projects/{project}/scenes/{name}")
@@ -1229,55 +1257,58 @@ async def update_scene(
     ctx, _username, _project_name, project_dir, _output_dir, store = (
         await _resolve_scene_project(project, user)
     )
-    scene = await _require_scene(store, name)
-    if scene is None:
-        return {"ok": False, "error": f"Scene '{name}' not found"}
+    try:
+        scene = await _require_scene(store, name)
+        if scene is None:
+            return {"ok": False, "error": f"Scene '{name}' not found"}
 
-    updates = body.model_dump(exclude_unset=True, exclude_none=True)
-    requested_name = str(updates.pop("name", "") or "").strip()
-    next_base = str(
-        updates.get("base_scene_id", getattr(scene, "base_scene_id", "")) or ""
-    ).strip()
-    next_variant = str(
-        updates.get("variant_id", getattr(scene, "variant_id", "")) or ""
-    ).strip()
-    next_time = str(
-        updates.get("time_of_day", getattr(scene, "time_of_day", "")) or ""
-    ).strip()
-    structured_name = _compose_scene_asset_name(
-        requested_name or scene.name, next_base, next_variant, next_time
-    )
-    if next_base:
-        requested_name = structured_name
-    # 在挪目录之前消毒：store.rename_scene 里也会消毒，但目录迁移先于它执行，
-    # 不在这里统一就会出现「库里 a_b、盘上 a/b」的错位。
-    requested_name = path_safe_asset_name(str(requested_name or "").strip())
-    if requested_name and requested_name != scene.name:
-        guard_error = await _derived_scene_guard_error(store, scene.name)
-        if guard_error:
-            return {"ok": False, "error": guard_error}
-        if await store.get_scene(requested_name) is not None:
-            return {"ok": False, "error": f"Scene '{requested_name}' already exists"}
-        try:
-            _rename_scene_asset_dirs(project_dir, scene.name, requested_name)
-        except ValueError as exc:
-            return {"ok": False, "error": str(exc)}
-        renamed = await store.rename_scene(scene.name, requested_name)
-        if not renamed:
-            return {"ok": False, "error": f"Scene '{scene.name}' rename failed"}
-        scene = await _require_scene(store, requested_name) or scene
-    if updates:
-        await store.update_scene(scene.name, **updates)
-        scene = await _require_scene(store, scene.name) or scene
+        updates = body.model_dump(exclude_unset=True, exclude_none=True)
+        requested_name = str(updates.pop("name", "") or "").strip()
+        next_base = str(
+            updates.get("base_scene_id", getattr(scene, "base_scene_id", "")) or ""
+        ).strip()
+        next_variant = str(
+            updates.get("variant_id", getattr(scene, "variant_id", "")) or ""
+        ).strip()
+        next_time = str(
+            updates.get("time_of_day", getattr(scene, "time_of_day", "")) or ""
+        ).strip()
+        structured_name = _compose_scene_asset_name(
+            requested_name or scene.name, next_base, next_variant, next_time
+        )
+        if next_base:
+            requested_name = structured_name
+        # 在挪目录之前消毒：store.rename_scene 里也会消毒，但目录迁移先于它执行，
+        # 不在这里统一就会出现「库里 a_b、盘上 a/b」的错位。
+        requested_name = path_safe_asset_name(str(requested_name or "").strip())
+        if requested_name and requested_name != scene.name:
+            guard_error = await _derived_scene_guard_error(store, scene.name)
+            if guard_error:
+                return {"ok": False, "error": guard_error}
+            if await store.get_scene(requested_name) is not None:
+                return {"ok": False, "error": f"Scene '{requested_name}' already exists"}
+            try:
+                _rename_scene_asset_dirs(project_dir, scene.name, requested_name)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            renamed = await store.rename_scene(scene.name, requested_name)
+            if not renamed:
+                return {"ok": False, "error": f"Scene '{scene.name}' rename failed"}
+            scene = await _require_scene(store, requested_name) or scene
+        if updates:
+            await store.update_scene(scene.name, **updates)
+            scene = await _require_scene(store, scene.name) or scene
 
-    return {
-        "ok": True,
-        "data": _scene_payload(
-            scene,
-            ctx=ctx,
-            project_dir=project_dir,
-        ),
-    }
+        return {
+            "ok": True,
+            "data": _scene_payload(
+                scene,
+                ctx=ctx,
+                project_dir=project_dir,
+            ),
+        }
+    finally:
+        await close_store_quietly(store)
 
 
 @router.post("/projects/{project}/scenes/{name}/delete")
@@ -1289,14 +1320,17 @@ async def delete_scene(
     _ctx, _username, _project_name, _project_dir, _output_dir, store = (
         await _resolve_scene_project(project, user)
     )
-    scene = await _require_scene(store, name)
-    if scene is None:
-        return {"ok": False, "error": f"Scene '{name}' not found"}
-    guard_error = await _derived_scene_guard_error(store, scene.name)
-    if guard_error:
-        return {"ok": False, "error": guard_error}
-    deleted = await store.delete_scene(scene.name)
-    return {"ok": True, "data": {"deleted": deleted}}
+    try:
+        scene = await _require_scene(store, name)
+        if scene is None:
+            return {"ok": False, "error": f"Scene '{name}' not found"}
+        guard_error = await _derived_scene_guard_error(store, scene.name)
+        if guard_error:
+            return {"ok": False, "error": guard_error}
+        deleted = await store.delete_scene(scene.name)
+        return {"ok": True, "data": {"deleted": deleted}}
+    finally:
+        await close_store_quietly(store)
 
 
 @router.post("/projects/{project}/scenes/build")
@@ -1308,6 +1342,7 @@ async def build_scenes(project: str, user: dict = Depends(get_api_user)):
             required_role="editor",
         )
     )
+    await close_store_quietly(store)
     if ctx is not None:
         if not has_imported_novel(project_dir):
             return novel_import_required_response()
@@ -1361,37 +1396,40 @@ async def upload_scene_master(
     ctx, username, project_name, project_dir, _output_dir, store = (
         await _resolve_scene_project(project, user)
     )
-    scene = await _require_scene(store, name)
-    if scene is None:
-        return {"ok": False, "error": f"Scene '{name}' not found"}
-
-    master_path = canonical_scene_master_path(project_dir, scene.name)
-
-    async def touch_master(_result):
-        await store.touch_scene_asset(scene.name)
-        return await _require_scene(store, scene.name) or scene
-
     try:
-        async with scene_upload_lock(
-            _scene_upload_lock_key(project_dir, scene.name)
-        ):
-            scene = await run_asset_upload_operation(
-                _persist_scene_master_upload,
-                file,
-                master_path,
-                finalize=touch_master,
-            )
-    except _InvalidSceneImageError as exc:
-        return {"ok": False, "error": f"Invalid image file: {exc}"}
+        scene = await _require_scene(store, name)
+        if scene is None:
+            return {"ok": False, "error": f"Scene '{name}' not found"}
 
-    return {
-        "ok": True,
-        "data": _scene_payload(
-            scene,
-            ctx=ctx,
-            project_dir=project_dir,
-        ),
-    }
+        master_path = canonical_scene_master_path(project_dir, scene.name)
+
+        async def touch_master(_result):
+            await store.touch_scene_asset(scene.name)
+            return await _require_scene(store, scene.name) or scene
+
+        try:
+            async with scene_upload_lock(
+                _scene_upload_lock_key(project_dir, scene.name)
+            ):
+                scene = await run_asset_upload_operation(
+                    _persist_scene_master_upload,
+                    file,
+                    master_path,
+                    finalize=touch_master,
+                )
+        except _InvalidSceneImageError as exc:
+            return {"ok": False, "error": f"Invalid image file: {exc}"}
+
+        return {
+            "ok": True,
+            "data": _scene_payload(
+                scene,
+                ctx=ctx,
+                project_dir=project_dir,
+            ),
+        }
+    finally:
+        await close_store_quietly(store)
 
 
 @router.post("/projects/{project}/scenes/{name}/master/delete")
@@ -1403,17 +1441,20 @@ async def delete_scene_master(
     _ctx, _username, _project_name, project_dir, _output_dir, store = (
         await _resolve_scene_project(project, user)
     )
-    scene = await _require_scene(store, name)
-    if scene is None:
-        return {"ok": False, "error": f"Scene '{name}' not found"}
-    async with scene_upload_lock(_scene_upload_lock_key(project_dir, scene.name)):
-        master_path = compute_scene_master_path(project_dir, scene.name)
-        deleted = False
-        if master_path:
-            Path(master_path).unlink(missing_ok=True)
-            deleted = True
-            await store.touch_scene_asset(scene.name)
-    return {"ok": True, "data": {"deleted": deleted}}
+    try:
+        scene = await _require_scene(store, name)
+        if scene is None:
+            return {"ok": False, "error": f"Scene '{name}' not found"}
+        async with scene_upload_lock(_scene_upload_lock_key(project_dir, scene.name)):
+            master_path = compute_scene_master_path(project_dir, scene.name)
+            deleted = False
+            if master_path:
+                Path(master_path).unlink(missing_ok=True)
+                deleted = True
+                await store.touch_scene_asset(scene.name)
+        return {"ok": True, "data": {"deleted": deleted}}
+    finally:
+        await close_store_quietly(store)
 
 
 @router.post("/projects/{project}/scenes/{name}/master/generate-async")
@@ -1465,8 +1506,11 @@ async def _start_scene_reference_task(
         output_dir,
         resolved_store,
     ) = await _resolve_scene_project(project, user)
-    store = store or resolved_store
-    scene = await _require_scene(store, name)
+    active_store = store or resolved_store
+    try:
+        scene = await _require_scene(active_store, name)
+    finally:
+        await close_store_quietly(resolved_store)
     if scene is None:
         return {"ok": False, "error": f"Scene '{name}' not found"}
 
@@ -1515,7 +1559,10 @@ async def upload_scene_pano(
     ctx, username, project_name, project_dir, _output_dir, store = (
         await _resolve_scene_project(project, user)
     )
-    scene = await _require_scene(store, name)
+    try:
+        scene = await _require_scene(store, name)
+    finally:
+        await close_store_quietly(store)
     if scene is None:
         return {"ok": False, "error": f"Scene '{name}' not found"}
 
@@ -1553,7 +1600,10 @@ async def delete_scene_pano(
     _ctx, _username, _project_name, project_dir, _output_dir, store = (
         await _resolve_scene_project(project, user)
     )
-    scene = await _require_scene(store, name)
+    try:
+        scene = await _require_scene(store, name)
+    finally:
+        await close_store_quietly(store)
     if scene is None:
         return {"ok": False, "error": f"Scene '{name}' not found"}
     async with scene_upload_lock(_scene_upload_lock_key(project_dir, scene.name)):
@@ -1576,7 +1626,10 @@ async def upload_scene_custom_package(
     ctx, username, project_name, project_dir, _output_dir, store = (
         await _resolve_scene_project(project, user)
     )
-    scene = await _require_scene(store, name)
+    try:
+        scene = await _require_scene(store, name)
+    finally:
+        await close_store_quietly(store)
     if scene is None:
         return {"ok": False, "error": f"Scene '{name}' not found"}
     suffix = Path(str(file.filename or "")).suffix.lower()
@@ -1628,7 +1681,10 @@ async def delete_scene_custom_package(
     _ctx, _username, _project_name, project_dir, _output_dir, store = (
         await _resolve_scene_project(project, user)
     )
-    scene = await _require_scene(store, name)
+    try:
+        scene = await _require_scene(store, name)
+    finally:
+        await close_store_quietly(store)
     if scene is None:
         return {"ok": False, "error": f"Scene '{name}' not found"}
 
@@ -1654,7 +1710,10 @@ async def _start_3gs_single_face_task(
     ctx, username, project_name, project_dir, output_dir, store = (
         await _resolve_scene_project(project, user)
     )
-    scene = await _require_scene(store, name)
+    try:
+        scene = await _require_scene(store, name)
+    finally:
+        await close_store_quietly(store)
     if scene is None:
         return {"ok": False, "error": f"Scene '{name}' not found"}
 
@@ -1746,7 +1805,10 @@ async def generate_scene_3gs_pano_ply(
     ctx, username, project_name, project_dir, output_dir, store = (
         await _resolve_scene_project(project, user)
     )
-    scene = await _require_scene(store, name)
+    try:
+        scene = await _require_scene(store, name)
+    finally:
+        await close_store_quietly(store)
     if scene is None:
         return {"ok": False, "error": f"Scene '{name}' not found"}
     if stage_manifest.resolve_pano_path(project_dir, scene.name) is None:
@@ -1807,7 +1869,10 @@ async def generate_scene_pano(
     ctx, username, project_name, project_dir, output_dir, store = (
         await _resolve_scene_project(project, user)
     )
-    scene = await _require_scene(store, name)
+    try:
+        scene = await _require_scene(store, name)
+    finally:
+        await close_store_quietly(store)
     if scene is None:
         return {"ok": False, "error": f"Scene '{name}' not found"}
 

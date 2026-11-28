@@ -652,7 +652,7 @@ class SQLiteStore:
 
     async def initialize(self) -> None:
         await self._ensure_db()
-        console.print(f"[dim]SQLite 存储已初始化 (db: {self.db_path})[/dim]")
+        logger.debug("SQLite 存储已初始化 (db: %s)", self.db_path)
 
     def is_closed(self) -> bool:
         return self._closing or self._closed

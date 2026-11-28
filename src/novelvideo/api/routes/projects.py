@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 
 from novelvideo.api.auth import get_api_user, require_scope
 from novelvideo.api.deps import (
+    close_store_quietly,
     make_sqlite_store_for_context,
     make_static_url_for_context,
     validate_project_name,
@@ -904,10 +905,13 @@ async def get_narrator_voice(
     """获取项目解说声线状态。"""
     ctx = await resolve_project_context(user=user, project_id=project, required_role="viewer")
     store = await make_sqlite_store_for_context(ctx)
-    return {
-        "ok": True,
-        "data": _narrator_voice_payload(ctx, store),
-    }
+    try:
+        return {
+            "ok": True,
+            "data": _narrator_voice_payload(ctx, store),
+        }
+    finally:
+        await close_store_quietly(store)
 
 
 @router.get("/projects/{project}/narrator-voice/sources")
@@ -928,20 +932,23 @@ async def upload_narrator_voice(
     ctx = await resolve_project_context(user=user, project_id=project, required_role="editor")
     store = await make_sqlite_store_for_context(ctx)
     try:
-        payload = await _run_narrator_voice_update(
-            ctx,
-            store,
-            _upload_narrator_voice_file,
-            ctx=ctx,
-            filename=file.filename or "",
-            upload_stream=file.file,
-        )
-    except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
-    return {
-        "ok": True,
-        "data": payload,
-    }
+        try:
+            payload = await _run_narrator_voice_update(
+                ctx,
+                store,
+                _upload_narrator_voice_file,
+                ctx=ctx,
+                filename=file.filename or "",
+                upload_stream=file.file,
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        return {
+            "ok": True,
+            "data": payload,
+        }
+    finally:
+        await close_store_quietly(store)
 
 
 @router.post("/projects/{project}/narrator-voice/record")
@@ -954,17 +961,20 @@ async def record_narrator_voice(
     ctx = await resolve_project_context(user=user, project_id=project, required_role="editor")
     store = await make_sqlite_store_for_context(ctx)
     try:
-        payload = await _run_narrator_voice_update(
-            ctx,
-            store,
-            _record_narrator_voice_content, ctx=ctx, data_url=body.data_url
-        )
-    except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
-    return {
-        "ok": True,
-        "data": payload,
-    }
+        try:
+            payload = await _run_narrator_voice_update(
+                ctx,
+                store,
+                _record_narrator_voice_content, ctx=ctx, data_url=body.data_url
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        return {
+            "ok": True,
+            "data": payload,
+        }
+    finally:
+        await close_store_quietly(store)
 
 
 @router.post("/projects/{project}/narrator-voice/copy")
@@ -977,17 +987,20 @@ async def copy_project_audio_as_narrator_voice(
     ctx = await resolve_project_context(user=user, project_id=project, required_role="editor")
     store = await make_sqlite_store_for_context(ctx)
     try:
-        payload = await _run_narrator_voice_update(
-            ctx,
-            store,
-            _copy_narrator_voice_content, ctx=ctx, source_path=body.source_path
-        )
-    except (ValueError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
-    return {
-        "ok": True,
-        "data": payload,
-    }
+        try:
+            payload = await _run_narrator_voice_update(
+                ctx,
+                store,
+                _copy_narrator_voice_content, ctx=ctx, source_path=body.source_path
+            )
+        except (ValueError, OSError) as exc:
+            return {"ok": False, "error": str(exc)}
+        return {
+            "ok": True,
+            "data": payload,
+        }
+    finally:
+        await close_store_quietly(store)
 
 
 @router.post("/projects/{project}/narrator-voice/trim")
@@ -1000,20 +1013,23 @@ async def trim_narrator_voice(
     ctx = await resolve_project_context(user=user, project_id=project, required_role="editor")
     store = await make_sqlite_store_for_context(ctx)
     try:
-        payload = await _run_narrator_voice_update(
-            ctx,
-            store,
-            _trim_narrator_voice_transaction,
-            ctx=ctx,
-            start_seconds=body.start_seconds,
-            duration_seconds=body.duration_seconds,
-        )
-    except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
-    return {
-        "ok": True,
-        "data": payload,
-    }
+        try:
+            payload = await _run_narrator_voice_update(
+                ctx,
+                store,
+                _trim_narrator_voice_transaction,
+                ctx=ctx,
+                start_seconds=body.start_seconds,
+                duration_seconds=body.duration_seconds,
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        return {
+            "ok": True,
+            "data": payload,
+        }
+    finally:
+        await close_store_quietly(store)
 
 
 @router.post("/projects/{project}/narrator-voice/delete")
@@ -1024,17 +1040,20 @@ async def delete_narrator_voice(
     """移除第三人称项目解说声线。"""
     ctx = await resolve_project_context(user=user, project_id=project, required_role="editor")
     store = await make_sqlite_store_for_context(ctx)
-    payload = await _run_narrator_voice_update(
-        ctx,
-        store,
-        _delete_narrator_voice_content,
-        ctx=ctx,
-        worker_limiter=metadata_io_limiter(),
-    )
-    return {
-        "ok": True,
-        "data": payload,
-    }
+    try:
+        payload = await _run_narrator_voice_update(
+            ctx,
+            store,
+            _delete_narrator_voice_content,
+            ctx=ctx,
+            worker_limiter=metadata_io_limiter(),
+        )
+        return {
+            "ok": True,
+            "data": payload,
+        }
+    finally:
+        await close_store_quietly(store)
 
 
 async def _set_project_status(

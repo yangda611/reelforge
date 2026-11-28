@@ -157,7 +157,7 @@ def test_batch_generate_seedance2_prompts_enqueues_missing_only_and_skips_comple
             )
         ),
     )
-    async def _async_store(_ctx):
+    async def _async_store(_ctx, **_kwargs):
         return _BatchStore()
 
     monkeypatch.setattr(scripts, "make_sqlite_store_for_context", _async_store)

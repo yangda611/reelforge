@@ -177,3 +177,42 @@ def test_the_worst_case_wall_time_is_bounded():
     assert 0 < media_io._PROBE_TIMEOUT_SECONDS <= 30
     worst_case = -(-40 // media_io._PROBE_CONCURRENCY) * media_io._PROBE_TIMEOUT_SECONDS
     assert worst_case <= 60
+
+
+def test_audio_duration_cache_hits_invalidates_and_never_caches_fallback(
+    tmp_path, monkeypatch
+):
+    audio = tmp_path / "beat_01.mp3"
+    audio.write_bytes(b"v1")
+    calls = 0
+
+    def fake_ok(cmd, **kwargs):
+        nonlocal calls
+        calls += 1
+        return subprocess.CompletedProcess(cmd, 0, "4.25\n", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_ok)
+
+    assert media_io.get_audio_duration(str(audio)) == 4.25
+    assert media_io.get_audio_duration(str(audio)) == 4.25
+    assert calls == 1
+
+    # Updating the file invalidates the stat-keyed cache.
+    audio.write_bytes(b"version-two-longer")
+    assert media_io.get_audio_duration(str(audio)) == 4.25
+    assert calls == 2
+
+    # Unreadable fallback (5.0) must never be cached.
+    bad = tmp_path / "bad.mp3"
+    bad.write_bytes(b"bad")
+    bad_calls = 0
+
+    def fake_unreadable(cmd, **kwargs):
+        nonlocal bad_calls
+        bad_calls += 1
+        return subprocess.CompletedProcess(cmd, 0, "N/A\n", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_unreadable)
+    assert media_io.get_audio_duration(str(bad)) == 5.0
+    assert media_io.get_audio_duration(str(bad)) == 5.0
+    assert bad_calls == 2

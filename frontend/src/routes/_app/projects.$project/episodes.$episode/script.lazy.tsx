@@ -135,7 +135,6 @@ function ScriptTabContent() {
   const updateBeat = useUpdateBeat(project, epNum);
   const generateSeedance2Prompt = useGenerateSeedance2Prompt(project, epNum);
   const [maxSegmentSeconds, setMaxSegmentSeconds] = useState<15 | 30>(30);
-  const [tailAnchor, setTailAnchor] = useState<boolean>(false);
   const [savingBeatNumber, setSavingBeatNumber] = useState<number | null>(null);
   const [regeneratingBeatNumber, setRegeneratingBeatNumber] = useState<number | null>(null);
   const generateScriptCost = useGenerationCreditCost("feature", "mainline.script_writer");
@@ -471,7 +470,6 @@ function ScriptTabContent() {
       }
       const res = await generateScript.mutateAsync({
         max_segment_seconds: maxSegmentSeconds,
-        tail_anchor: tailAnchor,
         generation_mode: "s9",
       });
       if (res.ok === false) {
@@ -508,7 +506,6 @@ function ScriptTabContent() {
       const res = await generateSeedance2Prompt.mutateAsync({
         beatNum: beatNumber,
         promptStyle: "s9_segment",
-        s9TailAnchor: tailAnchor,
       });
       if (!res.ok) {
         toast.error(res.error || t("episode.script.segmentPromptUpdateFailed"));
@@ -526,7 +523,6 @@ function ScriptTabContent() {
     try {
       const res = await batchGeneratePrompts.mutateAsync({
         only_missing: onlyMissing,
-        s9_tail_anchor: tailAnchor,
       });
       if (!res.ok) {
         toast.error(backendErrorToastMessage(res.error, t));
@@ -826,29 +822,6 @@ function ScriptTabContent() {
               </SelectContent>
             </Select>
           </div>
-          <button
-            type="button"
-            role="switch"
-            aria-label={t("episode.script.tailAnchorLabel")}
-            aria-checked={tailAnchor}
-            disabled={generating || generateButtonBusy}
-            onClick={() => setTailAnchor((prev) => !prev)}
-            className="inline-flex h-7 items-center gap-1.5 rounded-[7px] border border-white/[0.1] bg-white/[0.02] px-2 text-[11px] text-muted-foreground transition-colors hover:border-white/[0.18] hover:text-foreground disabled:opacity-50"
-            title={t("episode.script.tailAnchorHint")}
-          >
-            <span>{t("episode.script.tailAnchorLabel")}</span>
-            <span
-              className={`relative inline-flex h-4 w-7 rounded-full transition-colors ${
-                tailAnchor ? "bg-primary" : "bg-muted"
-              }`}
-            >
-              <span
-                className={`absolute top-0.5 size-3 rounded-full bg-background transition-transform ${
-                  tailAnchor ? "translate-x-3.5" : "translate-x-0.5"
-                }`}
-              />
-            </span>
-          </button>
           <Button
             size="sm"
             onClick={handleGenerateButtonClick}

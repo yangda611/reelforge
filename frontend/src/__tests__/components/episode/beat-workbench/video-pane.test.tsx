@@ -1783,7 +1783,7 @@ describe("VideoPane Seedance2 inspector", () => {
     expect(config.generate_audio_user_set).toBe(true);
   });
 
-  it("shows and downloads the returned last frame when enabled", () => {
+  it("hides returned last frame controls and preview panel in mainline video pane", () => {
     renderPane(
       makeBeat({
         seedance2_config_json: JSON.stringify({
@@ -1799,49 +1799,12 @@ describe("VideoPane Seedance2 inspector", () => {
       }),
     );
 
-    const image = screen
-      .getAllByAltText("返回尾帧 · Beat 1")
-      .find((element) => element.closest("[data-seedance2-returned-last-frame]"));
-    if (!image) throw new Error("returned last frame image not found");
-    const panel = image.closest("[data-seedance2-returned-last-frame]");
-
-    expect(image).toHaveAttribute(
-      "src",
-      "/static/demo/seedance2/beat_01_last_frame.png",
-    );
-    expect(panel).toBeTruthy();
-    expect(within(panel as HTMLElement).getByRole("link", { name: "下载" })).toHaveAttribute(
-      "href",
-      "/static/demo/seedance2/beat_01_last_frame.png",
-    );
-  });
-
-  it("shows a returned last frame image box before the image is ready", () => {
-    videoQueryMockState.hideReturnedLastFrame = true;
-
-    renderPane(
-      makeBeat({
-        seedance2_config_json: JSON.stringify({
-          mode: "multimodal_reference",
-          duration: 5,
-          resolution: "720p",
-          ratio: "9:16",
-          generate_audio: false,
-          return_last_frame: true,
-          human_review: false,
-          final_prompt: "existing seedance2 prompt",
-        }),
-      }),
-    );
-
-    const panel = screen.getByTestId("seedance2-returned-last-frame-panel");
-    const box = screen.getByTestId("seedance2-returned-last-frame-box");
-    expect(panel).toBeInTheDocument();
-    expect(panel).toHaveClass("w-fit", "max-w-full");
-    expect(box).toHaveClass("w-[7.5rem]", "max-w-full");
-    expect(box).toHaveStyle({ aspectRatio: "9 / 16" });
-    expect(within(panel).getByText("等待生成尾帧")).toBeInTheDocument();
-    expect(within(panel).queryByRole("link", { name: "下载" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("checkbox", { name: "返回尾帧" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("seedance2-returned-last-frame-panel"),
+    ).not.toBeInTheDocument();
   });
 
   it("opens Seedance2 mention candidates when typing @ and inserts the selected reference", async () => {
@@ -2479,26 +2442,28 @@ describe("VideoPane s9 segment integration", () => {
     const includeFirstFrame = screen.getByRole("checkbox", {
       name: "纳入首帧渲染图 (@图片1)",
     });
-    const tailAnchor = screen.getByRole("checkbox", { name: "尾帧锚点镜" });
+    expect(
+      screen.queryByRole("checkbox", { name: "尾帧锚点镜" }),
+    ).not.toBeInTheDocument();
     await user.click(includeFirstFrame);
-    await user.click(tailAnchor);
 
     await waitForSeedance2Autosave();
     const lastSavedPayload =
       updateBeatMock.mock.calls[updateBeatMock.mock.calls.length - 1][0];
     expect(JSON.parse(lastSavedPayload.data.seedance2_config_json)).toMatchObject({
       s9_include_first_frame: true,
-      s9_tail_anchor: true,
     });
 
     await user.click(screen.getByRole("button", { name: "AI 优化" }));
     await waitFor(() => expect(generateSeedance2PromptMock).toHaveBeenCalled());
-    expect(generateSeedance2PromptMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        promptStyle: "s9_segment",
-        s9IncludeFirstFrame: true,
-        s9TailAnchor: true,
-      }),
-    );
+    const promptCall =
+      generateSeedance2PromptMock.mock.calls[
+        generateSeedance2PromptMock.mock.calls.length - 1
+      ][0];
+    expect(promptCall).toMatchObject({
+      promptStyle: "s9_segment",
+      s9IncludeFirstFrame: true,
+    });
+    expect(promptCall).not.toHaveProperty("s9TailAnchor");
   });
 });

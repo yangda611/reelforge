@@ -13,6 +13,7 @@ logger = logging.getLogger("novelvideo.api.scripts")
 
 from novelvideo.api.auth import get_api_user
 from novelvideo.api.deps import (
+    close_store_quietly,
     make_cognee_store,
     make_cognee_store_for_context,
     make_sqlite_store_for_context,
@@ -77,6 +78,7 @@ async def get_script(project: str, episode_num: int, user: dict = Depends(get_ap
     """获取指定集数的剧本。"""
     resolved = await resolve_project_scope(project, user, required_role="viewer")
 
+    store = None
     try:
         store = (
             await make_sqlite_store_for_context(resolved.ctx)
@@ -103,6 +105,8 @@ async def get_script(project: str, episode_num: int, user: dict = Depends(get_ap
     except Exception as exc:
         logger.exception("从 store 读取剧本失败: episode=%s", episode_num)
         raise HTTPException(status_code=500, detail=f"Script store read failed: {exc}") from exc
+    finally:
+        await close_store_quietly(store)
 
     return {"ok": True, "data": None, "message": "Script not generated yet"}
 
@@ -126,7 +130,10 @@ async def generate_script(
         if ctx
         else await make_sqlite_store(username, project_name)
     )
-    episode = store.get_episode(episode_num)
+    try:
+        episode = store.get_episode(episode_num)
+    finally:
+        await close_store_quietly(store)
     if not getattr(episode, "identity_ids", None):
         return {
             "ok": False,
@@ -176,11 +183,14 @@ async def batch_generate_seedance2_prompts(
     body = body or BatchSeedance2PromptsRequest()
 
     store = (
-        await make_sqlite_store_for_context(ctx)
+        await make_sqlite_store_for_context(ctx, load_graph_state=False)
         if ctx
         else await make_sqlite_store(resolved.username, resolved.project_name)
     )
-    script_data = await store.get_script_as_dict(episode_num)
+    try:
+        script_data = await store.get_script_as_dict(episode_num)
+    finally:
+        await close_store_quietly(store)
     beats = list((script_data or {}).get("beats") or [])
     if not script_data or not beats:
         raise HTTPException(status_code=404, detail="Script not found")
@@ -263,114 +273,117 @@ async def update_beat(
         list(body.model_dump(exclude_none=True).keys()),
     )
     store = (
-        await make_sqlite_store_for_context(resolved.ctx)
+        await make_sqlite_store_for_context(resolved.ctx, load_graph_state=False)
         if resolved.ctx
         else await make_sqlite_store(resolved.username, resolved.project_name)
     )
-    script_data = await store.get_script_as_dict(episode_num)
-    if not script_data:
-        raise HTTPException(status_code=404, detail="Script not found")
-    beats = list(script_data.get("beats") or [])
-    target = next((beat for beat in beats if int(beat.get("beat_number") or 0) == beat_num), None)
-    if target is None:
-        raise HTTPException(status_code=404, detail=f"Beat {beat_num} not found")
-
-    updates = body.model_dump(exclude_none=True)
-    if "s9_subshots" in updates or "planned_duration_seconds" in updates or "segment_title" in updates:
-        import json
-
-        from novelvideo.models import build_scene_ref
-        from novelvideo.s9_storyboard import (
-            S9SubShot,
-            compute_segment_subshots_update,
-            parse_s9_segment_meta,
-            parse_s9_subshots,
-        )
-        from novelvideo.seedance2_i2v.models import dump_seedance2_config, parse_seedance2_config
-
-        existing_meta = parse_s9_segment_meta(target.get("s9_segment_meta_json") or target.get("s9_segment_meta"))
-        raw_subshots = updates.pop("s9_subshots", None)
-        subshots = (
-            [S9SubShot.model_validate(item) for item in raw_subshots]
-            if raw_subshots is not None
-            else parse_s9_subshots(target.get("s9_subshots_json") or target.get("s9_subshots"))
-        )
-        if "s9_segment_meta" in updates and isinstance(updates["s9_segment_meta"], dict):
-            existing_meta = parse_s9_segment_meta(updates.pop("s9_segment_meta")) or existing_meta
-        recomputed = compute_segment_subshots_update(
-            subshots=subshots,
-            existing_meta=existing_meta,
-            segment_title=updates.pop("segment_title", None),
-            planned_duration_seconds=updates.pop("planned_duration_seconds", None),
-        )
-        updates["segment_title"] = recomputed["segment_title"]
-        updates["s9_subshots_json"] = recomputed["s9_subshots_json"]
-        updates["s9_segment_meta_json"] = recomputed["s9_segment_meta_json"]
-        updates["audio_type"] = recomputed["audio_type"]
-        updates["speaker"] = recomputed["speaker"]
-        updates["narration_segment"] = recomputed["narration_segment"]
-        if recomputed["visual_description"]:
-            updates["visual_description"] = recomputed["visual_description"]
-        updates["detected_identities"] = recomputed["detected_identities"]
-        updates["detected_props"] = recomputed["detected_props"]
-        if recomputed["scene_id"]:
-            updates["scene_ref"] = build_scene_ref(
-                recomputed["scene_id"], recomputed["scene_variant_id"]
-            ).model_dump()
-        updates["duration_seconds"] = recomputed["duration_seconds"]
-        updates["estimated_duration"] = recomputed["estimated_duration"]
-
-        # Keep seedance2_config duration aligned when user hasn't manually pinned another number
-        sd_cfg = parse_seedance2_config(target.get("seedance2_config_json"))
-        if not sd_cfg.duration_user_set:
-            sd_cfg.duration = int(recomputed["planned_duration_seconds"])
-            updates["seedance2_config_json"] = dump_seedance2_config(sd_cfg)
-
-        target["s9_subshots"] = json.loads(recomputed["s9_subshots_json"])
-        target["s9_segment_meta"] = json.loads(recomputed["s9_segment_meta_json"])
-
-    for key, value in updates.items():
-        target[key] = value
-    sync_beat_asset_refs(target)
-
     try:
-        saved = await store.update_beat_asset(
-            episode_number=episode_num,
-            beat_number=beat_num,
-            **{
-                k: v
-                for k, v in updates.items()
-                if k
-                in (
-                    "narration_segment",
-                    "visual_description",
-                    "audio_type",
-                    "speaker",
-                    "detected_identities",
-                    "detected_props",
-                    "scene_ref",
-                    "time_of_day",
-                    "video_mode",
-                    "video_prompt",
-                    "keyframe_prompt",
-                    "seedance2_config_json",
-                    "segment_title",
-                    "s9_subshots_json",
-                    "s9_segment_meta_json",
-                    "duration_seconds",
-                    "estimated_duration",
-                )
-            },
-        )
-        if not saved:
-            raise RuntimeError(f"Beat {beat_num} was not updated")
-    except Exception as exc:
-        logger.exception(
-            "Beat 保存失败: episode=%s beat=%s", episode_num, beat_num
-        )
-        raise HTTPException(status_code=500, detail=f"Beat store update failed: {exc}") from exc
+        script_data = await store.get_script_as_dict(episode_num)
+        if not script_data:
+            raise HTTPException(status_code=404, detail="Script not found")
+        beats = list(script_data.get("beats") or [])
+        target = next((beat for beat in beats if int(beat.get("beat_number") or 0) == beat_num), None)
+        if target is None:
+            raise HTTPException(status_code=404, detail=f"Beat {beat_num} not found")
 
-    return {"ok": True, "data": target}
+        updates = body.model_dump(exclude_none=True)
+        if "s9_subshots" in updates or "planned_duration_seconds" in updates or "segment_title" in updates:
+            import json
+
+            from novelvideo.models import build_scene_ref
+            from novelvideo.s9_storyboard import (
+                S9SubShot,
+                compute_segment_subshots_update,
+                parse_s9_segment_meta,
+                parse_s9_subshots,
+            )
+            from novelvideo.seedance2_i2v.models import dump_seedance2_config, parse_seedance2_config
+
+            existing_meta = parse_s9_segment_meta(target.get("s9_segment_meta_json") or target.get("s9_segment_meta"))
+            raw_subshots = updates.pop("s9_subshots", None)
+            subshots = (
+                [S9SubShot.model_validate(item) for item in raw_subshots]
+                if raw_subshots is not None
+                else parse_s9_subshots(target.get("s9_subshots_json") or target.get("s9_subshots"))
+            )
+            if "s9_segment_meta" in updates and isinstance(updates["s9_segment_meta"], dict):
+                existing_meta = parse_s9_segment_meta(updates.pop("s9_segment_meta")) or existing_meta
+            recomputed = compute_segment_subshots_update(
+                subshots=subshots,
+                existing_meta=existing_meta,
+                segment_title=updates.pop("segment_title", None),
+                planned_duration_seconds=updates.pop("planned_duration_seconds", None),
+            )
+            updates["segment_title"] = recomputed["segment_title"]
+            updates["s9_subshots_json"] = recomputed["s9_subshots_json"]
+            updates["s9_segment_meta_json"] = recomputed["s9_segment_meta_json"]
+            updates["audio_type"] = recomputed["audio_type"]
+            updates["speaker"] = recomputed["speaker"]
+            updates["narration_segment"] = recomputed["narration_segment"]
+            if recomputed["visual_description"]:
+                updates["visual_description"] = recomputed["visual_description"]
+            updates["detected_identities"] = recomputed["detected_identities"]
+            updates["detected_props"] = recomputed["detected_props"]
+            if recomputed["scene_id"]:
+                updates["scene_ref"] = build_scene_ref(
+                    recomputed["scene_id"], recomputed["scene_variant_id"]
+                ).model_dump()
+            updates["duration_seconds"] = recomputed["duration_seconds"]
+            updates["estimated_duration"] = recomputed["estimated_duration"]
+
+            # Keep seedance2_config duration aligned when user hasn't manually pinned another number
+            sd_cfg = parse_seedance2_config(target.get("seedance2_config_json"))
+            if not sd_cfg.duration_user_set:
+                sd_cfg.duration = int(recomputed["planned_duration_seconds"])
+                updates["seedance2_config_json"] = dump_seedance2_config(sd_cfg)
+
+            target["s9_subshots"] = json.loads(recomputed["s9_subshots_json"])
+            target["s9_segment_meta"] = json.loads(recomputed["s9_segment_meta_json"])
+
+        for key, value in updates.items():
+            target[key] = value
+        sync_beat_asset_refs(target)
+
+        try:
+            saved = await store.update_beat_asset(
+                episode_number=episode_num,
+                beat_number=beat_num,
+                **{
+                    k: v
+                    for k, v in updates.items()
+                    if k
+                    in (
+                        "narration_segment",
+                        "visual_description",
+                        "audio_type",
+                        "speaker",
+                        "detected_identities",
+                        "detected_props",
+                        "scene_ref",
+                        "time_of_day",
+                        "video_mode",
+                        "video_prompt",
+                        "keyframe_prompt",
+                        "seedance2_config_json",
+                        "segment_title",
+                        "s9_subshots_json",
+                        "s9_segment_meta_json",
+                        "duration_seconds",
+                        "estimated_duration",
+                    )
+                },
+            )
+            if not saved:
+                raise RuntimeError(f"Beat {beat_num} was not updated")
+        except Exception as exc:
+            logger.exception(
+                "Beat 保存失败: episode=%s beat=%s", episode_num, beat_num
+            )
+            raise HTTPException(status_code=500, detail=f"Beat store update failed: {exc}") from exc
+
+        return {"ok": True, "data": target}
+    finally:
+        await close_store_quietly(store)
 
 
 @router.post("/projects/{project}/episodes/{episode_num}/beats/{beat_num}/seedance2-prompt/generate")
@@ -391,204 +404,207 @@ async def generate_seedance2_prompt(
         if resolved.ctx
         else await make_sqlite_store(resolved.username, resolved.project_name)
     )
-    script_data = await store.get_script_as_dict(episode_num)
-    if not script_data:
-        raise HTTPException(status_code=404, detail="Script not found")
+    try:
+        script_data = await store.get_script_as_dict(episode_num)
+        if not script_data:
+            raise HTTPException(status_code=404, detail="Script not found")
 
-    beats = list(script_data.get("beats") or [])
-    target = next((beat for beat in beats if int(beat.get("beat_number") or 0) == beat_num), None)
-    if target is None:
-        raise HTTPException(status_code=404, detail=f"Beat {beat_num} not found")
+        beats = list(script_data.get("beats") or [])
+        target = next((beat for beat in beats if int(beat.get("beat_number") or 0) == beat_num), None)
+        if target is None:
+            raise HTTPException(status_code=404, detail=f"Beat {beat_num} not found")
 
-    prev_beat = next(
-        (beat for beat in beats if int(beat.get("beat_number") or 0) == beat_num - 1),
-        None,
-    )
-    if prev_beat is None and episode_num > 1 and beat_num <= 1:
-        prev_beat, _ = await load_prev_episode_last_beat_from_store(store, episode_num)
-    next_beat = next(
-        (beat for beat in beats if int(beat.get("beat_number") or 0) == beat_num + 1),
-        None,
-    )
-    language = await detect_episode_asset_language(
-        store,
-        episode_num,
-        fallback_text="\n".join(
-            str(target.get(field) or "")
-            for field in ("narration_segment", "dialogue", "visual_description")
-        ),
-    )
-
-    from novelvideo.seedance2_i2v.models import (
-        default_seedance2_ratio_for_state_dir,
-        parse_seedance2_config,
-    )
-
-    default_ratio = default_seedance2_ratio_for_state_dir(Path(resolved.state_dir))
-    config = parse_seedance2_config(target.get("seedance2_config_json"), default_ratio=default_ratio)
-    if getattr(body, "s9_tail_anchor", None) is not None or getattr(body, "s9_include_first_frame", None) is not None:
-        from novelvideo.seedance2_i2v.models import dump_seedance2_config
-
-        if getattr(body, "s9_tail_anchor", None) is not None:
-            config.s9_tail_anchor = bool(body.s9_tail_anchor)
-        if getattr(body, "s9_include_first_frame", None) is not None:
-            config.s9_include_first_frame = bool(body.s9_include_first_frame)
-        target["seedance2_config_json"] = dump_seedance2_config(config)
-    mode = getattr(config.mode, "value", str(config.mode))
-    if mode == "first_last_frame" and next_beat is None:
-        return {"ok": False, "error": "这是最后一个 Beat，无法使用首尾帧模式"}
-
-    usage_meter = get_usage_meter()
-    ctx = getattr(resolved, "ctx", None)
-    project_id = str(getattr(ctx, "project_id", "") or "")
-    reservation = await usage_meter.reserve_feature_start_credits(
-        user_id=_requester_user_id_for_billing(resolved, user),
-        feature_key=SEEDANCE2_PROMPT_FEATURE_KEY,
-        product_surface="mainline",
-        project_id=project_id,
-        resource_kind="script",
-        task_type=SEEDANCE2_PROMPT_TASK_TYPE,
-        metadata={
-            "source": "sync_api",
-            "endpoint": "generate_seedance2_prompt",
-            "episode": episode_num,
-            "beat_num": beat_num,
-            "mode": mode,
-        },
-        require_price_rule=True,
-        require_positive_cost=True,
-    )
-    reservation_id = str(reservation.get("id") or "")
-    billing_metadata: dict[str, Any] = {
-        "model_call_credit_policy": MODEL_CALL_CREDIT_POLICY_FEATURE_INCLUDED,
-        "feature_key": SEEDANCE2_PROMPT_FEATURE_KEY,
-        "source": "sync_api",
-    }
-    if reservation_id:
-        billing_metadata.update(
-            {
-                "feature_credit_reservation_id": reservation_id,
-                "feature_credit_charge_id": reservation_id,
-                "feature_credit_cost": str(reservation.get("cost") or 0),
-            }
+        prev_beat = next(
+            (beat for beat in beats if int(beat.get("beat_number") or 0) == beat_num - 1),
+            None,
+        )
+        if prev_beat is None and episode_num > 1 and beat_num <= 1:
+            prev_beat, _ = await load_prev_episode_last_beat_from_store(store, episode_num)
+        next_beat = next(
+            (beat for beat in beats if int(beat.get("beat_number") or 0) == beat_num + 1),
+            None,
+        )
+        language = await detect_episode_asset_language(
+            store,
+            episode_num,
+            fallback_text="\n".join(
+                str(target.get(field) or "")
+                for field in ("narration_segment", "dialogue", "visual_description")
+            ),
         )
 
-    try:
-        usage_meter.set_llm_usage_context(
-            _requester_user_id_for_billing(resolved, user),
+        from novelvideo.seedance2_i2v.models import (
+            default_seedance2_ratio_for_state_dir,
+            parse_seedance2_config,
+        )
+
+        default_ratio = default_seedance2_ratio_for_state_dir(Path(resolved.state_dir))
+        config = parse_seedance2_config(target.get("seedance2_config_json"), default_ratio=default_ratio)
+        if getattr(body, "s9_tail_anchor", None) is not None or getattr(body, "s9_include_first_frame", None) is not None:
+            from novelvideo.seedance2_i2v.models import dump_seedance2_config
+
+            if getattr(body, "s9_tail_anchor", None) is not None:
+                config.s9_tail_anchor = bool(body.s9_tail_anchor)
+            if getattr(body, "s9_include_first_frame", None) is not None:
+                config.s9_include_first_frame = bool(body.s9_include_first_frame)
+            target["seedance2_config_json"] = dump_seedance2_config(config)
+        mode = getattr(config.mode, "value", str(config.mode))
+        if mode == "first_last_frame" and next_beat is None:
+            return {"ok": False, "error": "这是最后一个 Beat，无法使用首尾帧模式"}
+
+        usage_meter = get_usage_meter()
+        ctx = getattr(resolved, "ctx", None)
+        project_id = str(getattr(ctx, "project_id", "") or "")
+        reservation = await usage_meter.reserve_feature_start_credits(
+            user_id=_requester_user_id_for_billing(resolved, user),
+            feature_key=SEEDANCE2_PROMPT_FEATURE_KEY,
+            product_surface="mainline",
             project_id=project_id,
             resource_kind="script",
-            billing_metadata=billing_metadata,
+            task_type=SEEDANCE2_PROMPT_TASK_TYPE,
+            metadata={
+                "source": "sync_api",
+                "endpoint": "generate_seedance2_prompt",
+                "episode": episode_num,
+                "beat_num": beat_num,
+                "mode": mode,
+            },
+            require_price_rule=True,
+            require_positive_cost=True,
         )
-        from novelvideo.seedance2_i2v.panel_service import generate_seedance2_prompt_for_panel
-
-        saved_json = await generate_seedance2_prompt_for_panel(
-            store=store,
-            state_dir=Path(resolved.state_dir),
-            episode=episode_num,
-            beat=target,
-            project_dir=project_dir,
-            prev_beat=prev_beat,
-            next_beat=next_beat,
-            manual_prompt_reference=body.manual_prompt_reference,
-            prompt_guidance=body.prompt_guidance,
-            prompt_guidance_template_keys=body.prompt_guidance_template_keys,
-            prompt_style=body.prompt_style,
-            video_backend=body.video_backend,
-            language=language,
-            prop_menu=list(script_data.get("prop_menu") or []),
-        )
-    except ValueError as exc:
+        reservation_id = str(reservation.get("id") or "")
+        billing_metadata: dict[str, Any] = {
+            "model_call_credit_policy": MODEL_CALL_CREDIT_POLICY_FEATURE_INCLUDED,
+            "feature_key": SEEDANCE2_PROMPT_FEATURE_KEY,
+            "source": "sync_api",
+        }
         if reservation_id:
-            try:
-                await usage_meter.settle_cancelled_feature_credit_reservation(
-                    reservation_id,
-                    metadata={
-                        "source": "sync_api",
-                        "endpoint": "generate_seedance2_prompt",
-                        "episode": episode_num,
-                        "beat_num": beat_num,
-                        "error": str(exc),
-                    },
-                )
-            except Exception:
-                logger.exception(
-                    "Failed to settle interrupted Seedance2 prompt reservation"
-                )
-        return {"ok": False, "error": str(exc)}
-    except Exception as exc:
-        if reservation_id:
-            try:
-                await usage_meter.settle_cancelled_feature_credit_reservation(
-                    reservation_id,
-                    metadata={
-                        "source": "sync_api",
-                        "endpoint": "generate_seedance2_prompt",
-                        "episode": episode_num,
-                        "beat_num": beat_num,
-                        "error": str(exc),
-                    },
-                )
-            except Exception:
-                logger.exception(
-                    "Failed to settle interrupted Seedance2 prompt reservation"
-                )
-        raise
-    finally:
-        usage_meter.clear_llm_usage_context()
+            billing_metadata.update(
+                {
+                    "feature_credit_reservation_id": reservation_id,
+                    "feature_credit_charge_id": reservation_id,
+                    "feature_credit_cost": str(reservation.get("cost") or 0),
+                }
+            )
 
-    try:
-        target["seedance2_config_json"] = saved_json
-        sync_beat_asset_refs(target)
-        updated_config = parse_seedance2_config(saved_json, default_ratio=default_ratio)
-    except Exception as exc:
-        if reservation_id:
-            try:
-                await usage_meter.settle_cancelled_feature_credit_reservation(
-                    reservation_id,
-                    metadata={
-                        "source": "sync_api",
-                        "endpoint": "generate_seedance2_prompt",
-                        "episode": episode_num,
-                        "beat_num": beat_num,
-                        "error": str(exc),
-                    },
-                )
-            except Exception:
-                logger.exception(
-                    "Failed to settle interrupted Seedance2 prompt reservation"
-                )
-        raise
-
-    if reservation_id:
         try:
-            await usage_meter.settle_feature_credit_reservation(
-                reservation_id,
-                action="confirm",
-                metadata={
-                    "source": "sync_api",
-                    "endpoint": "generate_seedance2_prompt",
-                    "episode": episode_num,
-                    "beat_num": beat_num,
-                    "mode": mode,
-                },
+            usage_meter.set_llm_usage_context(
+                _requester_user_id_for_billing(resolved, user),
+                project_id=project_id,
+                resource_kind="script",
+                billing_metadata=billing_metadata,
             )
-        except Exception:
-            logger.exception(
-                "Seedance2 prompt succeeded but credit confirmation remains pending"
-            )
+            from novelvideo.seedance2_i2v.panel_service import generate_seedance2_prompt_for_panel
 
-    return {
-        "ok": True,
-        "data": {
-            "beat": target,
-            "seedance2_config_json": saved_json,
-            "final_prompt": updated_config.final_prompt,
-            "prompt_source": updated_config.prompt_source,
-            "duration": updated_config.duration,
-            "ratio": updated_config.ratio,
-        },
-    }
+            saved_json = await generate_seedance2_prompt_for_panel(
+                store=store,
+                state_dir=Path(resolved.state_dir),
+                episode=episode_num,
+                beat=target,
+                project_dir=project_dir,
+                prev_beat=prev_beat,
+                next_beat=next_beat,
+                manual_prompt_reference=body.manual_prompt_reference,
+                prompt_guidance=body.prompt_guidance,
+                prompt_guidance_template_keys=body.prompt_guidance_template_keys,
+                prompt_style=body.prompt_style,
+                video_backend=body.video_backend,
+                language=language,
+                prop_menu=list(script_data.get("prop_menu") or []),
+            )
+        except ValueError as exc:
+            if reservation_id:
+                try:
+                    await usage_meter.settle_cancelled_feature_credit_reservation(
+                        reservation_id,
+                        metadata={
+                            "source": "sync_api",
+                            "endpoint": "generate_seedance2_prompt",
+                            "episode": episode_num,
+                            "beat_num": beat_num,
+                            "error": str(exc),
+                        },
+                    )
+                except Exception:
+                    logger.exception(
+                        "Failed to settle interrupted Seedance2 prompt reservation"
+                    )
+            return {"ok": False, "error": str(exc)}
+        except Exception as exc:
+            if reservation_id:
+                try:
+                    await usage_meter.settle_cancelled_feature_credit_reservation(
+                        reservation_id,
+                        metadata={
+                            "source": "sync_api",
+                            "endpoint": "generate_seedance2_prompt",
+                            "episode": episode_num,
+                            "beat_num": beat_num,
+                            "error": str(exc),
+                        },
+                    )
+                except Exception:
+                    logger.exception(
+                        "Failed to settle interrupted Seedance2 prompt reservation"
+                    )
+            raise
+        finally:
+            usage_meter.clear_llm_usage_context()
+
+        try:
+            target["seedance2_config_json"] = saved_json
+            sync_beat_asset_refs(target)
+            updated_config = parse_seedance2_config(saved_json, default_ratio=default_ratio)
+        except Exception as exc:
+            if reservation_id:
+                try:
+                    await usage_meter.settle_cancelled_feature_credit_reservation(
+                        reservation_id,
+                        metadata={
+                            "source": "sync_api",
+                            "endpoint": "generate_seedance2_prompt",
+                            "episode": episode_num,
+                            "beat_num": beat_num,
+                            "error": str(exc),
+                        },
+                    )
+                except Exception:
+                    logger.exception(
+                        "Failed to settle interrupted Seedance2 prompt reservation"
+                    )
+            raise
+
+        if reservation_id:
+            try:
+                await usage_meter.settle_feature_credit_reservation(
+                    reservation_id,
+                    action="confirm",
+                    metadata={
+                        "source": "sync_api",
+                        "endpoint": "generate_seedance2_prompt",
+                        "episode": episode_num,
+                        "beat_num": beat_num,
+                        "mode": mode,
+                    },
+                )
+            except Exception:
+                logger.exception(
+                    "Seedance2 prompt succeeded but credit confirmation remains pending"
+                )
+
+        return {
+            "ok": True,
+            "data": {
+                "beat": target,
+                "seedance2_config_json": saved_json,
+                "final_prompt": updated_config.final_prompt,
+                "prompt_source": updated_config.prompt_source,
+                "duration": updated_config.duration,
+                "ratio": updated_config.ratio,
+            },
+        }
+    finally:
+        await close_store_quietly(store)
 
 
 @router.put("/projects/{project}/episodes/{episode_num}/script")
@@ -607,27 +623,30 @@ async def save_script(
         if resolved.ctx
         else await make_cognee_store(resolved.username, resolved.project_name)
     )
-    await store.load_graph_state()
-
-    normalized_beats = []
-    for beat in body.beats:
-        beat_payload = dict(beat)
-        sync_beat_asset_refs(beat_payload)
-        normalized_beats.append(beat_payload)
-
     try:
-        await store.persist_beats_from_script(episode_num, normalized_beats)
-    except Exception as e:
-        logger.exception("完整脚本保存后回写图谱失败: episode=%s", episode_num)
-        raise HTTPException(
-            status_code=500,
-            detail=f"Script store sync failed: {e}",
-        )
+        await store.load_graph_state()
 
-    return {
-        "ok": True,
-        "data": {
-            "episode": episode_num,
-            "beats_count": len(body.beats),
-        },
-    }
+        normalized_beats = []
+        for beat in body.beats:
+            beat_payload = dict(beat)
+            sync_beat_asset_refs(beat_payload)
+            normalized_beats.append(beat_payload)
+
+        try:
+            await store.persist_beats_from_script(episode_num, normalized_beats)
+        except Exception as e:
+            logger.exception("完整脚本保存后回写图谱失败: episode=%s", episode_num)
+            raise HTTPException(
+                status_code=500,
+                detail=f"Script store sync failed: {e}",
+            )
+
+        return {
+            "ok": True,
+            "data": {
+                "episode": episode_num,
+                "beats_count": len(body.beats),
+            },
+        }
+    finally:
+        await close_store_quietly(store)

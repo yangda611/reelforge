@@ -606,20 +606,6 @@ export function VideoPane({
     ),
     [modelReferenceAssetItems],
   );
-  const seedance2ReturnedLastFrameAsset = useMemo(
-    () =>
-      seedance2AssetItems.find((asset) => {
-        if (asset.media_type !== "image" || !(asset.url || asset.path)) {
-          return false;
-        }
-        return [
-          "returned_last_frame",
-          "return_last_frame",
-          "last_frame_output",
-        ].includes(asset.key);
-      }) ?? null,
-    [seedance2AssetItems],
-  );
   const seedance2Config = useMemo(
     () =>
       parseSeedance2Config(
@@ -772,16 +758,6 @@ export function VideoPane({
   ]);
   const seedance2Dirty = !sameSeedance2Config(seedance2Draft, seedance2Config);
   const seedance2Ready = seedance2Draft.final_prompt.trim().length > 0;
-  const seedance2ReturnedLastFrameSrc =
-    seedance2Draft.return_last_frame && seedance2ReturnedLastFrameAsset
-      ? resolveMediaUrl(
-          seedance2ReturnedLastFrameAsset.url ||
-            seedance2ReturnedLastFrameAsset.path,
-        )
-      : null;
-  const seedance2ReturnedLastFrameAspectCss = ratioToCss(
-    seedance2Draft.ratio || spec.renderAspect,
-  );
   const seedance2MentionQuery = getSeedance2MentionQuery(
     seedance2Draft[activeMentionField],
   );
@@ -1118,7 +1094,6 @@ export function VideoPane({
         videoBackend: defaultBackend,
         ...(isS9Segment
           ? {
-              s9TailAnchor: seedance2Draft.s9_tail_anchor,
               s9IncludeFirstFrame: seedance2Draft.s9_include_first_frame,
             }
           : {}),
@@ -2497,17 +2472,10 @@ export function VideoPane({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-3 px-1 text-xs text-muted-foreground">
-            {(showSeedance2Config || showCustomPromptConfig) && (
-              <Seedance2Checkbox
-                id={`${seedance2Id}-return-last-frame`}
-                checked={seedance2Draft.return_last_frame}
-                label={t("episode.workbench.video.returnLastFrame")}
-                onChange={(checked) => updateSeedance2Draft("return_last_frame", checked)}
-              />
-            )}
-            {(showSeedance2Config || showCustomPromptConfig) && isS9Segment && (
-              <>
+          {(((showSeedance2Config || showCustomPromptConfig) && isS9Segment) ||
+            showSeedance2ValueStyle) && (
+            <div className="flex flex-wrap items-center gap-3 px-1 text-xs text-muted-foreground">
+              {(showSeedance2Config || showCustomPromptConfig) && isS9Segment && (
                 <Seedance2Checkbox
                   id={`${seedance2Id}-s9-include-first-frame`}
                   checked={seedance2Draft.s9_include_first_frame}
@@ -2516,98 +2484,44 @@ export function VideoPane({
                     updateSeedance2Draft("s9_include_first_frame", checked)
                   }
                 />
-                <Seedance2Checkbox
-                  id={`${seedance2Id}-s9-tail-anchor`}
-                  checked={seedance2Draft.s9_tail_anchor}
-                  label={t("episode.workbench.video.s9TailAnchor")}
-                  onChange={(checked) =>
-                    updateSeedance2Draft("s9_tail_anchor", checked)
-                  }
-                />
-              </>
-            )}
-            {showSeedance2ValueStyle && (
-              <div className="flex items-center gap-1.5">
-                <span className="text-[11px] text-muted-foreground/80">
-                  {t("episode.workbench.video.seedance2GuidanceStyle")}
-                </span>
-                <div
-                  role="radiogroup"
-                  aria-label={t("episode.workbench.video.seedance2GuidanceStyle")}
-                  className="inline-flex items-center gap-1"
-                >
-                  {(["anime", "realistic"] as const).map((style) => {
-                    const active = seedance2Draft.scene_optimize === style;
-                    return (
-                      <button
-                        key={style}
-                        type="button"
-                        role="radio"
-                        aria-checked={active}
-                        className={cn(
-                          SEEDANCE2_SEGMENTED_OPTION_CLASS,
-                          active
-                            ? "border-cyan-400/45 bg-cyan-400/12 text-cyan-100"
-                            : "border-white/[0.075] bg-white/[0.018] text-muted-foreground/75 hover:border-white/[0.14] hover:bg-white/[0.045] hover:text-foreground",
-                        )}
-                        onClick={() =>
-                          updateSeedance2Draft("scene_optimize", style)
-                        }
-                      >
-                        {t(
-                          `episode.workbench.video.seedance2SceneOptimizeLabels.${style}`,
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-          {showSeedance2Config && seedance2Draft.return_last_frame && (
-            <div
-              data-seedance2-returned-last-frame
-              data-testid="seedance2-returned-last-frame-panel"
-              className="inline-flex w-fit max-w-full flex-col rounded-[8px] border border-white/[0.055] bg-white/[0.012] p-1.5"
-            >
-              <div className="mb-1 flex items-center gap-1 text-[10px] font-medium text-muted-foreground">
-                <ImageIcon className="size-3" />
-                <span>{t("episode.workbench.video.returnLastFrame")}</span>
-                {seedance2ReturnedLastFrameSrc && seedance2ReturnedLastFrameAsset && (
-                  <a
-                    href={seedance2ReturnedLastFrameSrc}
-                    download
-                    className="ml-auto inline-flex h-6 items-center gap-1 rounded-[6px] border border-white/[0.095] bg-white/[0.03] px-2 text-[10px] text-foreground/78 hover:border-white/[0.16] hover:bg-white/[0.055] hover:text-foreground"
+              )}
+              {showSeedance2ValueStyle && (
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] text-muted-foreground/80">
+                    {t("episode.workbench.video.seedance2GuidanceStyle")}
+                  </span>
+                  <div
+                    role="radiogroup"
+                    aria-label={t("episode.workbench.video.seedance2GuidanceStyle")}
+                    className="inline-flex items-center gap-1"
                   >
-                    <Download className="size-3" />
-                    {t("common.download")}
-                  </a>
-                )}
-              </div>
-              <div
-                data-testid="seedance2-returned-last-frame-box"
-                className={cn(
-                  "relative w-[7.5rem] max-w-full overflow-hidden rounded-[7px] bg-white/[0.02]",
-                  seedance2ReturnedLastFrameSrc && seedance2ReturnedLastFrameAsset
-                    ? "border border-white/[0.075]"
-                    : "border border-dashed border-white/[0.075]",
-                )}
-                style={{ aspectRatio: seedance2ReturnedLastFrameAspectCss }}
-              >
-                {seedance2ReturnedLastFrameSrc && seedance2ReturnedLastFrameAsset ? (
-                  <img
-                    src={seedance2ReturnedLastFrameSrc}
-                    alt={seedance2ReturnedLastFrameAsset.label}
-                    className="absolute inset-0 h-full w-full object-contain"
-                    decoding="async"
-                  />
-                ) : (
-                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-center text-[10px] text-muted-foreground/72">
-                    <ImageIcon className="size-5 opacity-60" />
-                    <span>{t("episode.workbench.video.returnLastFramePending")}</span>
+                    {(["anime", "realistic"] as const).map((style) => {
+                      const active = seedance2Draft.scene_optimize === style;
+                      return (
+                        <button
+                          key={style}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          className={cn(
+                            SEEDANCE2_SEGMENTED_OPTION_CLASS,
+                            active
+                              ? "border-cyan-400/45 bg-cyan-400/12 text-cyan-100"
+                              : "border-white/[0.075] bg-white/[0.018] text-muted-foreground/75 hover:border-white/[0.14] hover:bg-white/[0.045] hover:text-foreground",
+                          )}
+                          onClick={() =>
+                            updateSeedance2Draft("scene_optimize", style)
+                          }
+                        >
+                          {t(
+                            `episode.workbench.video.seedance2SceneOptimizeLabels.${style}`,
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
-                )}
-              </div>
+                </div>
+              )}
             </div>
           )}
 

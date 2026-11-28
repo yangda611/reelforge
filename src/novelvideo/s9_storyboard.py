@@ -671,10 +671,10 @@ def build_s9_stage1_system_prompt(
         "- 角色开口对白标 `dialogue`（`speaker` 填对应身份ID，`spoken_text` 保留原话）；"
         "内心独白/画外音标 `narration`（`speaker` 填 `角色名 OS`）；纯画面反应/动作/插入标 `silence`。"
     )
-    anchor_note = (
-        "已开启「尾帧锚点镜」：在需要跨段衔接的大段末尾预留 1 秒稳态静止锚点缓冲（计入该段总长）。"
+    anchor_line = (
+        "- **尾帧锚点镜（已开启）**：在需要跨段衔接的大段末尾预留 1 秒稳态静止锚点缓冲（计入该段总长）。\n"
         if tail_anchor
-        else "「尾帧锚点镜」默认关闭：大段末镜结尾须自然落定 `exit_state`（姿态/持物/视线落点），以动作顺延或视线引导无缝承接下一大段。"
+        else ""
     )
 
     base = f"""你是 YD 电影级分镜导演（Stage 1 整片连续模式 · 默认「紧凑」高密度剪辑节奏）。
@@ -685,9 +685,7 @@ def build_s9_stage1_system_prompt(
 ### E. 本项目双剧型与资产输出约束
 - **双剧型台词与发声规则**：
 {mode_rule}
-- **尾帧衔接开关**：
-  {anchor_note}
-- **时间轴精确对齐**：
+{anchor_line}- **时间轴精确对齐**：
   - 每一大段的 `planned_duration_seconds` 为整数秒且满足 `4 <= planned_duration_seconds <= {cap}`（按内容自然长度取整，**绝对禁止为了凑满 {cap} 秒而拉长镜头或硬加废镜头**）。
   - 段内所有分镜 `start_seconds` / `end_seconds` 从 `0` 连续拼接，最后一镜 `end_seconds` 精确等于该大段的 `planned_duration_seconds`。
 - **资产与结构字段要求（极重要，严禁留空！）**：

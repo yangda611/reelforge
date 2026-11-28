@@ -19,6 +19,23 @@ from novelvideo.utils.async_ops import call_blocking
 _PROBE_TIMEOUT_SECONDS = 10.0
 
 
+# Stat-keyed in-memory cache for ffprobe durations so repeated /beats or panel
+# requests do not re-fork ffprobe for unchanged audio files. Only real parsed
+# positive durations are cached; timeouts, failures, and the 5.0 fallback are
+# never cached.
+_AUDIO_DURATION_CACHE_MAX = 2048
+_audio_duration_cache: dict[tuple[str, int, int], float] = {}
+
+
+def _audio_file_cache_key(audio_path: str) -> tuple[str, int, int] | None:
+    try:
+        resolved = Path(audio_path).resolve()
+        st = resolved.stat()
+    except OSError:
+        return None
+    return (str(resolved), st.st_mtime_ns, st.st_size)
+
+
 def get_audio_duration(audio_path: str, *, timeout: float | None = _PROBE_TIMEOUT_SECONDS) -> float:
     """Return audio duration in seconds using ffprobe.
 
@@ -32,6 +49,12 @@ def get_audio_duration(audio_path: str, *, timeout: float | None = _PROBE_TIMEOU
     """
     import subprocess
 
+    cache_key = _audio_file_cache_key(audio_path)
+    if cache_key is not None:
+        cached = _audio_duration_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
     cmd = [
         "ffprobe",
         "-v",
@@ -44,9 +67,14 @@ def get_audio_duration(audio_path: str, *, timeout: float | None = _PROBE_TIMEOU
     ]
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     try:
-        return float(result.stdout.strip())
+        duration = float(result.stdout.strip())
     except Exception:
         return 5.0
+    if cache_key is not None and duration > 0:
+        if len(_audio_duration_cache) >= _AUDIO_DURATION_CACHE_MAX:
+            _audio_duration_cache.clear()
+        _audio_duration_cache[cache_key] = duration
+    return duration
 
 
 async def get_audio_duration_async(audio_path: str) -> float:

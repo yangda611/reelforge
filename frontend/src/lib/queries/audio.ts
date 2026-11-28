@@ -30,6 +30,7 @@ export function useAudioBillingQuote(
   episode: number,
   params: GenerateAudioParams = {},
   revision = "",
+  enabled = true,
 ) {
   const beatNumbers = params.beatNumbers ?? [];
   const mode = params.mode ?? "sync_changed";
@@ -55,7 +56,7 @@ export function useAudioBillingQuote(
           },
         ),
       ),
-    enabled: !!project && episode > 0,
+    enabled: enabled && !!project && episode > 0,
   });
 }
 

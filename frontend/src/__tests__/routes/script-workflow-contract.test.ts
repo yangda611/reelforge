@@ -80,7 +80,7 @@ describe("script workflow canonical contract", () => {
     expect(route).not.toContain("FolderOpen");
     expect(route).toContain("modeS9");
     expect(route).toContain("maxSegmentSecondsLabel");
-    expect(route).toContain("tailAnchorLabel");
+    expect(route).not.toContain("tailAnchorLabel");
     expect(route).toContain("s9PreviewMeta");
     expect(route).not.toContain("useRawContent");
     expect(route).not.toContain("useAdaptedContent");

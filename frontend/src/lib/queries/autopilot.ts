@@ -22,7 +22,6 @@ export interface AutopilotOptions {
   video_backend?: string | null;
   resolution?: string | null;
   ratio?: string | null;
-  tail_anchor: boolean;
   max_segment_seconds: number;
   max_retries: number;
   max_concurrent_videos: number;
@@ -66,7 +65,6 @@ export interface AutopilotProgress {
     completed: number;
     total: number;
     failed: number;
-    tail_anchor: boolean;
   };
   final_video_path?: string;
 }
@@ -104,7 +102,6 @@ export interface AutopilotStartPayload {
   video_backend?: string;
   resolution?: string;
   ratio?: string;
-  tail_anchor?: boolean;
   max_segment_seconds?: number;
   max_retries?: number;
   max_concurrent_videos?: number;
@@ -117,7 +114,6 @@ export interface AutopilotContinuePayload {
   video_backend?: string;
   resolution?: string;
   ratio?: string;
-  tail_anchor?: boolean;
   max_segment_seconds?: number;
   add_subtitles?: boolean;
   add_bgm?: boolean;
@@ -130,12 +126,10 @@ export interface BatchEpisodeVideoPayload {
   ratio?: string;
   video_backend?: string;
   use_director_render?: boolean;
-  tail_anchor?: boolean;
 }
 
 export interface BatchEpisodeVideoData {
   episode: number;
-  tail_anchor_chain?: boolean;
   autopilot_run?: AutopilotRun;
   target_beats?: number[];
   enqueued?: Array<{ beat_number: number; task_id?: string; task_key?: string }>;
@@ -160,6 +154,7 @@ export function useProjectAutopilotRuns(project: string, enabled = true) {
       const runs = query.state.data?.data?.runs ?? [];
       return runs.some((r) => isAutopilotActive(r.status)) ? 3000 : false;
     },
+    refetchIntervalInBackground: false,
   });
 }
 
@@ -178,6 +173,7 @@ export function useEpisodeAutopilot(project: string, episode: number, enabled = 
       const status = q.state.data?.data?.status;
       return isAutopilotActive(status) ? 2500 : false;
     },
+    refetchIntervalInBackground: false,
   });
 
   const currentStatus = query.data?.data?.status ?? null;

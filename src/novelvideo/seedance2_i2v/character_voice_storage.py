@@ -221,8 +221,27 @@ PROBE_DURATION_TIMEOUT_SECONDS = 20.0
 """
 
 
+_VOICE_DURATION_CACHE_MAX = 1024
+_voice_duration_cache: dict[tuple[str, int, int], float] = {}
+
+
+def _voice_file_cache_key(path: str | Path) -> tuple[str, int, int] | None:
+    try:
+        resolved = Path(path).resolve()
+        st = resolved.stat()
+    except OSError:
+        return None
+    return (str(resolved), st.st_mtime_ns, st.st_size)
+
+
 def probe_voice_sample_duration_seconds(path: str | Path) -> float:
     """Return audio duration in seconds using ffprobe."""
+
+    cache_key = _voice_file_cache_key(path)
+    if cache_key is not None:
+        cached = _voice_duration_cache.get(cache_key)
+        if cached is not None:
+            return cached
 
     if not shutil.which("ffprobe"):
         raise ValueError("系统未安装 ffprobe，无法读取音频时长")
@@ -257,6 +276,10 @@ def probe_voice_sample_duration_seconds(path: str | Path) -> float:
         raise ValueError(f"无法读取音频时长：{stderr or path}") from exc
     if duration <= 0:
         raise ValueError("音频时长无效")
+    if cache_key is not None:
+        if len(_voice_duration_cache) >= _VOICE_DURATION_CACHE_MAX:
+            _voice_duration_cache.clear()
+        _voice_duration_cache[cache_key] = duration
     return duration
 
 
@@ -738,7 +761,17 @@ async def recover_character_voice_publications(
     from novelvideo.models import NovelCharacter
 
     directory = state_dir / "character-voice-publications"
-    for path in directory.glob("*.json"):
+    if not directory.is_dir():
+        return
+    with os.scandir(directory) as entries:
+        json_paths = [
+            Path(entry.path)
+            for entry in entries
+            if entry.name.endswith(".json") and entry.is_file()
+        ]
+    if not json_paths:
+        return
+    for path in json_paths:
         async with persistent_voice_lock(path.with_suffix(".lock")):
             if not path.exists():
                 continue

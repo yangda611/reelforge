@@ -323,7 +323,6 @@ class BatchEpisodeVideoRequest(BaseModel):
     ratio: Optional[str] = None
     video_backend: Optional[str] = None
     use_director_render: bool = False
-    tail_anchor: bool = False
     generate_audio: Optional[bool] = None
     human_review: Optional[bool] = None
     scene_optimize: Optional[str] = None

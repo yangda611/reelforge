@@ -740,107 +740,48 @@ async def test_backpressure_retry_and_beat_failure_isolation(
 
 
 @pytest.mark.asyncio
-async def test_tail_anchor_chain_binds_last_frame_sequentially_across_beats(
+async def test_autopilot_lease_renewal_skips_fresh_writes_and_ignores_legacy_tail_anchor(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    ctx = _make_ctx(tmp_path, "proj-chain", "chain")
-    sql = _FakeProjectSQLite(ctx)
-    sql.episodes[1] = _FakeEpisode(number=1, identity_ids=["A_1"])
-    sql.beats[1] = [
-        {"beat_number": 1, "visual_description": "b1", "seedance2_config_json": '{"final_prompt": "p1"}'},
-        {"beat_number": 2, "visual_description": "b2", "seedance2_config_json": '{"final_prompt": "p2"}'},
-        {"beat_number": 3, "visual_description": "b3", "seedance2_config_json": '{"final_prompt": "p3"}'},
-    ]
-    infra = _FakeTaskInfra()
-    dispatch_log: list[tuple[int, bool | None, bool]] = []
+    # Legacy DB rows that still carry tail_anchor must deserialize cleanly.
+    opts = AutopilotOptions.from_dict({"mode": "two_stage", "tail_anchor": True})
+    assert opts.mode == "two_stage"
+    assert "tail_anchor" not in opts.to_dict()
 
-    def _on_single_video(c, ep, beat_num, _s, payload, _st):
-        vp = Path(c.output_dir) / "videos" / "beats" / f"ep{ep:03d}" / f"beat_{beat_num:02d}.mp4"
-        vp.parent.mkdir(parents=True, exist_ok=True)
-        vp.write_bytes(f"mp4-{beat_num}".encode())
-        res: dict[str, Any] = {"video_path": str(vp)}
-        if payload.get("return_last_frame"):
-            lf = (
-                Path(c.output_dir)
-                / "videos"
-                / "beats"
-                / f"ep{ep:03d}"
-                / "returned_last_frames"
-                / f"beat_{beat_num:02d}.png"
-            )
-            lf.parent.mkdir(parents=True, exist_ok=True)
-            lf.write_bytes(f"tail-from-{beat_num}".encode())
-            res["last_frame_path"] = str(lf)
-        return res
-
-    def _on_compose(c, ep, _b, _s, _p, _st):
-        fp = Path(c.output_dir) / "videos" / "episodes" / f"ep{ep:03d}_final.mp4"
-        fp.parent.mkdir(parents=True, exist_ok=True)
-        fp.write_bytes(b"final")
-        return {"video_path": str(fp)}
-
-    infra.handlers["single_video"] = _on_single_video
-    infra.handlers["compose_episode"] = _on_compose
-
-    async def _fake_dispatch_video(*, ctx, episode_num, beat_num, body, **_kwargs):
-        frame_file = Path(ctx.output_dir) / "frames" / f"ep{episode_num:03d}" / f"beat_{beat_num:02d}.png"
-        dispatch_log.append((beat_num, body.return_last_frame, frame_file.exists()))
-        queued = await infra.enqueue_project_task(
-            ctx,
-            product_surface="mainline",
-            task_type="single_video",
-            queue_kind="video",
-            episode=episode_num,
-            beat_num=beat_num,
-            payload={"return_last_frame": body.return_last_frame},
-        )
-        return {"ok": True, "task_id": queued.task_state.task_id}
-
-    monkeypatch.setattr(autopilot_mod, "get_task_manager", lambda: infra)
-    monkeypatch.setattr("novelvideo.ports.get_task_backend", lambda: infra)
-    monkeypatch.setattr(
-        EpisodeAutopilotCoordinator,
-        "_open_project_sqlite",
-        staticmethod(lambda _c: asyncio.sleep(0, result=sql)),
-    )
-    monkeypatch.setattr(
-        "novelvideo.api.routes.generation.enqueue_single_beat_video_for_context",
-        _fake_dispatch_video,
-    )
-
+    ctx = _make_ctx(tmp_path, "proj-lease", "lease")
     coordinator = EpisodeAutopilotCoordinator(
-        index=ActiveAutopilotProjectIndex(tmp_path / "index.db"),
-        poll_seconds=0.01,
-        backpressure_seconds=0.01,
-        retry_base_seconds=0.01,
+        index=ActiveAutopilotProjectIndex(tmp_path / "lease-index.db"),
     )
-    await coordinator.start_episode(
-        ctx,
-        episode=1,
-        options=AutopilotOptions(
-            video_backend="huimeng_seedance_2_0",
-            tail_anchor=True,
-        ),
-        start_phase="phase2",
-    )
-    done = await _wait_for_status(coordinator, ctx, 1, {"completed"})
-    assert done.status == "completed"
+    monkeypatch.setattr(coordinator, "_ensure_worker", lambda _run: None)
+    run = await coordinator.start_episode(ctx, episode=1, options=opts, start_phase="phase1")
 
-    # Beat 1 & 2 requested return_last_frame=True; Beat 3 (last) requested False.
-    # Beat 2 & 3 had their frames/ep001/beat_0N.png bound from the previous beat's tail frame!
-    assert dispatch_log == [
-        (1, True, False),
-        (2, True, True),
-        (3, False, True),
-    ]
-    import json as _json
+    store = ProjectAutopilotStore(ctx.state_dir)
+    owner = "owner-1"
+    assert store.claim_lease(run.run_id, owner, lease_seconds=45, now=1000.0) is True
 
-    assert (ctx.output_dir / "frames" / "ep001" / "beat_02.png").read_bytes() == b"tail-from-1"
-    assert (ctx.output_dir / "frames" / "ep001" / "beat_03.png").read_bytes() == b"tail-from-2"
-    assert _json.loads(sql.beats[1][1]["seedance2_config_json"])["s9_include_first_frame"] is True
-    assert _json.loads(sql.beats[1][2]["seedance2_config_json"])["s9_include_first_frame"] is True
-    await coordinator.shutdown()
+    def _read_expiry() -> float:
+        import sqlite3
+
+        with sqlite3.connect(store.db_path) as conn:
+            row = conn.execute(
+                "SELECT lease_expires_at FROM episode_autopilot_runs WHERE run_id=?",
+                (run.run_id,),
+            ).fetchone()
+            assert row is not None
+            return float(row[0])
+
+    assert _read_expiry() == pytest.approx(1045.0)
+
+    # Fresh lease (> 50% remaining, 35s left): check_and_renew_lease must NOT rewrite lease_expires_at.
+    checked = store.check_and_renew_lease(run.run_id, owner, lease_seconds=45, now=1010.0)
+    assert checked is not None
+    assert _read_expiry() == pytest.approx(1045.0)
+
+    # Near-expiry lease (< 50% remaining, 15s left): check_and_renew_lease extends to now + 45.
+    renewed = store.check_and_renew_lease(run.run_id, owner, lease_seconds=45, now=1030.0)
+    assert renewed is not None
+    assert _read_expiry() == pytest.approx(1075.0)
 
 
 @pytest.mark.asyncio
@@ -888,7 +829,7 @@ async def test_autopilot_rest_api_routes_project_isolation_and_batch_start(
 
     client = TestClient(app)
 
-    # Batch-start EP1 & EP2 on proj-api-A
+    # Batch-start EP1 & EP2 on proj-api-A (legacy extra tail_anchor is ignored cleanly)
     resp = client.post(
         "/api/v1/projects/proj-api-A/autopilot/batch-start",
         json={"episodes": [1, 2], "mode": "two_stage", "tail_anchor": True},
@@ -899,6 +840,7 @@ async def test_autopilot_rest_api_routes_project_isolation_and_batch_start(
     assert body["data"]["count"] == 2
     assert [r["episode"] for r in body["data"]["runs"]] == [1, 2]
     assert all(r["status"] == "phase1_running" for r in body["data"]["runs"])
+    assert "tail_anchor" not in body["data"]["runs"][0]["options"]
 
     # proj-api-B has zero runs (project isolation!)
     resp_b = client.get("/api/v1/projects/proj-api-B/autopilot/runs")
@@ -914,14 +856,13 @@ async def test_autopilot_rest_api_routes_project_isolation_and_batch_start(
     assert ep2_res.status_code == 200
     assert ep2_res.json()["data"]["status"] == "phase1_running"
 
-    # Continue EP1 resumes cleanly
+    # Continue EP1 resumes cleanly (legacy extra tail_anchor is ignored cleanly)
     cont_res = client.post(
         "/api/v1/projects/proj-api-A/autopilot/episodes/1/continue",
         json={"tail_anchor": False},
     )
     assert cont_res.status_code == 200
     assert cont_res.json()["data"]["status"] == "phase1_running"
-    assert cont_res.json()["data"]["options"]["tail_anchor"] is False
 
     # Cancel EP1 cleanly
     cancel_res = client.post(
@@ -933,7 +874,7 @@ async def test_autopilot_rest_api_routes_project_isolation_and_batch_start(
 
 
 @pytest.mark.asyncio
-async def test_batch_generate_episode_videos_parallel_and_tail_anchor(
+async def test_batch_generate_episode_videos_parallel_and_legacy_tail_anchor_ignored(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -1000,14 +941,9 @@ async def test_batch_generate_episode_videos_parallel_and_tail_anchor(
     assert body["data"]["deferred_beats"] == [3]
     assert dispatched == [2]
 
-    # Tail-anchor chain mode: starts server-side autopilot chain for missing beats [2, 3]
-    coordinator = EpisodeAutopilotCoordinator(
-        index=ActiveAutopilotProjectIndex(tmp_path / "batch-index.db"),
-    )
-    monkeypatch.setattr(coordinator, "_ensure_worker", lambda _run: None)
-    monkeypatch.setattr(autopilot_mod, "episode_autopilot_coordinator", coordinator)
-
-    chain_res = client.post(
+    # Legacy extra tail_anchor=True is ignored and still enqueues in parallel.
+    dispatched.clear()
+    legacy_res = client.post(
         "/api/v1/projects/proj-batch-vid/episodes/1/videos/batch-generate",
         json={
             "only_missing": True,
@@ -1015,13 +951,12 @@ async def test_batch_generate_episode_videos_parallel_and_tail_anchor(
             "video_backend": "huimeng_seedance-2.0",
         },
     )
-    assert chain_res.status_code == 200
-    chain_body = chain_res.json()
-    assert chain_body["ok"] is True
-    assert chain_body["data"]["tail_anchor_chain"] is True
-    assert chain_body["data"]["target_beats"] == [2, 3]
-    assert chain_body["data"]["autopilot_run"]["status"] == "phase2_running"
-    assert chain_body["data"]["autopilot_run"]["options"]["tail_anchor"] is True
-    assert chain_body["data"]["autopilot_run"]["options"]["skip_compose"] is True
+    assert legacy_res.status_code == 200
+    legacy_body = legacy_res.json()
+    assert legacy_body["ok"] is True
+    assert "tail_anchor_chain" not in legacy_body["data"]
+    assert [e["beat_number"] for e in legacy_body["data"]["enqueued"]] == [2]
+    assert legacy_body["data"]["deferred_beats"] == [3]
+    assert dispatched == [2]
 
 

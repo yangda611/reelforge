@@ -1,5 +1,6 @@
 """画面/网格/视频生成端点。"""
 
+import asyncio
 import json
 import io
 import logging
@@ -13,6 +14,7 @@ from novelvideo.api.auth import get_api_user
 from novelvideo.api.responses import TemporaryFileResponse
 from novelvideo.api.upload_workers import run_asset_upload_operation
 from novelvideo.api.deps import (
+    close_store_quietly,
     get_user_base_dir,
     get_state_dir,
     make_sqlite_store_for_context,
@@ -505,6 +507,8 @@ async def _prepare_seedance2_api_beat(
     resolution: str | None,
     ratio: str | None = None,
     prop_menu: list[Any] | None = None,
+    characters: list[Any] | None = None,
+    props: list[Any] | None = None,
 ) -> Any:
     from novelvideo.manual_shots import resolve_target_video_duration
     from novelvideo.seedance2_i2v.models import parse_seedance2_config
@@ -518,6 +522,16 @@ async def _prepare_seedance2_api_beat(
         _seedance2_api_resolution(resolution)
         if resolution
         else current_config.resolution
+    )
+    resolved_characters = (
+        characters
+        if characters is not None
+        else (store.get_all_characters() if hasattr(store, "get_all_characters") else None)
+    )
+    resolved_props = (
+        props
+        if props is not None
+        else (store.get_all_props() if hasattr(store, "get_all_props") else None)
     )
     prepared = await prepare_seedance2_generation_inputs(
         project_output=output_dir,
@@ -533,6 +547,8 @@ async def _prepare_seedance2_api_beat(
             requested_resolution,
         ),
         ratio=ratio,
+        characters=resolved_characters,
+        props=resolved_props,
         prop_menu=prop_menu,
         video_backend=video_backend,
     )
@@ -566,6 +582,8 @@ async def _prepare_happyhorse_api_beat(
     resolution: str | None,
     ratio: str | None,
     prop_menu: list[Any] | None = None,
+    characters: list[Any] | None = None,
+    props: list[Any] | None = None,
 ) -> dict[str, Any]:
     from novelvideo.seedance2_i2v.assets import (
         build_seedance2_project_assets,
@@ -608,6 +626,8 @@ async def _prepare_happyhorse_api_beat(
             mode=Seedance2I2VMode.MULTIMODAL_REFERENCE,
             state_dir=state_dir,
             next_beat=next_beat,
+            characters=characters,
+            props=props,
             prop_menu=prop_menu,
         )
         resolved_user_references, _declared, missing = resolve_beat_video_references(
@@ -648,6 +668,8 @@ async def _prepare_grok_video_api_beat(
     resolution: str | None,
     ratio: str | None,
     prop_menu: list[Any] | None = None,
+    characters: list[Any] | None = None,
+    props: list[Any] | None = None,
 ) -> dict[str, Any]:
     from novelvideo.seedance2_i2v.assets import (
         build_seedance2_project_assets,
@@ -690,6 +712,8 @@ async def _prepare_grok_video_api_beat(
             mode=Seedance2I2VMode.MULTIMODAL_REFERENCE,
             state_dir=state_dir,
             next_beat=next_beat,
+            characters=characters,
+            props=props,
             prop_menu=prop_menu,
         )
         resolved_user_references, _declared, missing = resolve_beat_video_references(
@@ -901,40 +925,44 @@ async def _seedance2_panel_context(
         if resolved.ctx
         else await make_sqlite_store(username, project_name)
     )
-    beats = await store.get_beats_as_dicts(episode_num)
-    beat = next((item for item in beats if int(item.get("beat_number") or 0) == beat_num), None)
-    if not beat:
-        raise HTTPException(status_code=404, detail=f"Beat {beat_num} not found")
+    try:
+        beats = await store.get_beats_as_dicts(episode_num)
+        beat = next((item for item in beats if int(item.get("beat_number") or 0) == beat_num), None)
+        if not beat:
+            raise HTTPException(status_code=404, detail=f"Beat {beat_num} not found")
 
-    next_beat = next(
-        (item for item in beats if int(item.get("beat_number") or 0) == beat_num + 1),
-        None,
-    )
-    characters = store.get_all_characters()
-    episode_obj = _episode_from_store_or_none(store, episode_num)
-    prop_menu = await _runtime_prop_menu_with_global_props(store, episode_obj, beats)
-    language = await detect_episode_asset_language(
-        store,
-        episode_num,
-        fallback_text="\n".join(
-            str(item.get(field) or "")
-            for item in beats
-            for field in ("narration_segment", "dialogue", "visual_description")
-        ),
-    )
-    return {
-        "project_ctx": resolved.ctx,
-        "username": username,
-        "project_name": project_name,
-        "output_dir": output_dir,
-        "store": store,
-        "beats": beats,
-        "beat": beat,
-        "next_beat": next_beat,
-        "characters": characters,
-        "prop_menu": prop_menu,
-        "language": language,
-    }
+        next_beat = next(
+            (item for item in beats if int(item.get("beat_number") or 0) == beat_num + 1),
+            None,
+        )
+        characters = store.get_all_characters()
+        episode_obj = _episode_from_store_or_none(store, episode_num)
+        prop_menu = await _runtime_prop_menu_with_global_props(store, episode_obj, beats)
+        language = await detect_episode_asset_language(
+            store,
+            episode_num,
+            fallback_text="\n".join(
+                str(item.get(field) or "")
+                for item in beats
+                for field in ("narration_segment", "dialogue", "visual_description")
+            ),
+        )
+        return {
+            "project_ctx": resolved.ctx,
+            "username": username,
+            "project_name": project_name,
+            "output_dir": output_dir,
+            "store": store,
+            "beats": beats,
+            "beat": beat,
+            "next_beat": next_beat,
+            "characters": characters,
+            "prop_menu": prop_menu,
+            "language": language,
+        }
+    except BaseException:
+        await close_store_quietly(store)
+        raise
 
 
 def _seedance2_status_response(
@@ -1061,12 +1089,16 @@ async def get_seedance2_beat_status(
         beat_num=beat_num,
         user=user,
     )
-    return _seedance2_status_response(
-        project=project,
-        episode_num=episode_num,
-        beat_num=beat_num,
-        ctx=ctx,
-    )
+    try:
+        return await asyncio.to_thread(
+            _seedance2_status_response,
+            project=project,
+            episode_num=episode_num,
+            beat_num=beat_num,
+            ctx=ctx,
+        )
+    finally:
+        await close_store_quietly(ctx.get("store"))
 
 
 @router.post("/projects/{project}/episodes/{episode_num}/beats/{beat_num}/seedance2/assets/upload")
@@ -1084,27 +1116,31 @@ async def upload_seedance2_asset(
         beat_num=beat_num,
         user=user,
     )
-    from novelvideo.seedance2_i2v.panel_service import (
-        save_seedance2_uploaded_file,
-    )
+    try:
+        from novelvideo.seedance2_i2v.panel_service import (
+            save_seedance2_uploaded_file,
+        )
 
-    target = await save_seedance2_uploaded_file(
-        store=ctx["store"],
-        episode=episode_num,
-        beat=ctx["beat"],
-        project_dir=ctx["output_dir"],
-        filename=file.filename or "seedance2_asset",
-        upload_stream=file.file,
-        content_type=file.content_type or "",
-    )
-    if target is None:
-        return {"ok": False, "error": "unsupported or empty Seedance2 reference asset"}
-    return _seedance2_status_response(
-        project=project,
-        episode_num=episode_num,
-        beat_num=beat_num,
-        ctx=ctx,
-    )
+        target = await save_seedance2_uploaded_file(
+            store=ctx["store"],
+            episode=episode_num,
+            beat=ctx["beat"],
+            project_dir=ctx["output_dir"],
+            filename=file.filename or "seedance2_asset",
+            upload_stream=file.file,
+            content_type=file.content_type or "",
+        )
+        if target is None:
+            return {"ok": False, "error": "unsupported or empty Seedance2 reference asset"}
+        return await asyncio.to_thread(
+            _seedance2_status_response,
+            project=project,
+            episode_num=episode_num,
+            beat_num=beat_num,
+            ctx=ctx,
+        )
+    finally:
+        await close_store_quietly(ctx.get("store"))
 
 
 @router.post("/projects/{project}/episodes/{episode_num}/beats/{beat_num}/seedance2/assets/delete")
@@ -1122,26 +1158,30 @@ async def delete_seedance2_asset(
         beat_num=beat_num,
         user=user,
     )
-    from novelvideo.seedance2_i2v.panel_service import (
-        remove_seedance2_uploaded_asset,
-    )
+    try:
+        from novelvideo.seedance2_i2v.panel_service import (
+            remove_seedance2_uploaded_asset,
+        )
 
-    removed = await remove_seedance2_uploaded_asset(
-        store=ctx["store"],
-        episode=episode_num,
-        beat=ctx["beat"],
-        project_dir=ctx["output_dir"],
-        media_kind=body.media_kind,
-        path=body.path,
-    )
-    if not removed:
-        return {"ok": False, "error": "Seedance2 reference asset was not removed"}
-    return _seedance2_status_response(
-        project=project,
-        episode_num=episode_num,
-        beat_num=beat_num,
-        ctx=ctx,
-    )
+        removed = await remove_seedance2_uploaded_asset(
+            store=ctx["store"],
+            episode=episode_num,
+            beat=ctx["beat"],
+            project_dir=ctx["output_dir"],
+            media_kind=body.media_kind,
+            path=body.path,
+        )
+        if not removed:
+            return {"ok": False, "error": "Seedance2 reference asset was not removed"}
+        return await asyncio.to_thread(
+            _seedance2_status_response,
+            project=project,
+            episode_num=episode_num,
+            beat_num=beat_num,
+            ctx=ctx,
+        )
+    finally:
+        await close_store_quietly(ctx.get("store"))
 
 
 @router.post("/projects/{project}/episodes/{episode_num}/beats/{beat_num}/seedance2/assets/crop")
@@ -1159,27 +1199,31 @@ async def crop_seedance2_asset(
         beat_num=beat_num,
         user=user,
     )
-    from novelvideo.seedance2_i2v.panel_service import (
-        crop_seedance2_asset_to_reference,
-    )
+    try:
+        from novelvideo.seedance2_i2v.panel_service import (
+            crop_seedance2_asset_to_reference,
+        )
 
-    target = await crop_seedance2_asset_to_reference(
-        store=ctx["store"],
-        episode=episode_num,
-        beat=ctx["beat"],
-        project_dir=ctx["output_dir"],
-        asset_key=body.asset_key,
-        source_path=body.source_path,
-        crop_data=body.model_dump(),
-    )
-    if target is None:
-        return {"ok": False, "error": "Seedance2 reference crop failed"}
-    return _seedance2_status_response(
-        project=project,
-        episode_num=episode_num,
-        beat_num=beat_num,
-        ctx=ctx,
-    )
+        target = await crop_seedance2_asset_to_reference(
+            store=ctx["store"],
+            episode=episode_num,
+            beat=ctx["beat"],
+            project_dir=ctx["output_dir"],
+            asset_key=body.asset_key,
+            source_path=body.source_path,
+            crop_data=body.model_dump(),
+        )
+        if target is None:
+            return {"ok": False, "error": "Seedance2 reference crop failed"}
+        return await asyncio.to_thread(
+            _seedance2_status_response,
+            project=project,
+            episode_num=episode_num,
+            beat_num=beat_num,
+            ctx=ctx,
+        )
+    finally:
+        await close_store_quietly(ctx.get("store"))
 
 
 @router.post("/projects/{project}/episodes/{episode_num}/beats/{beat_num}/seedance2/assets/audio-trim")
@@ -1197,31 +1241,35 @@ async def trim_seedance2_audio_asset(
         beat_num=beat_num,
         user=user,
     )
-    from novelvideo.seedance2_i2v.panel_service import (
-        trim_seedance2_audio_to_reference,
-    )
-
     try:
-        target = await trim_seedance2_audio_to_reference(
-            store=ctx["store"],
-            episode=episode_num,
-            beat=ctx["beat"],
-            project_dir=ctx["output_dir"],
-            asset_key=body.asset_key,
-            source_path=body.source_path,
-            start_seconds=body.start_seconds,
-            duration_seconds=body.duration_seconds,
+        from novelvideo.seedance2_i2v.panel_service import (
+            trim_seedance2_audio_to_reference,
         )
-    except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
-    if target is None:
-        return {"ok": False, "error": "Seedance2 audio reference trim failed"}
-    return _seedance2_status_response(
-        project=project,
-        episode_num=episode_num,
-        beat_num=beat_num,
-        ctx=ctx,
-    )
+
+        try:
+            target = await trim_seedance2_audio_to_reference(
+                store=ctx["store"],
+                episode=episode_num,
+                beat=ctx["beat"],
+                project_dir=ctx["output_dir"],
+                asset_key=body.asset_key,
+                source_path=body.source_path,
+                start_seconds=body.start_seconds,
+                duration_seconds=body.duration_seconds,
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        if target is None:
+            return {"ok": False, "error": "Seedance2 audio reference trim failed"}
+        return await asyncio.to_thread(
+            _seedance2_status_response,
+            project=project,
+            episode_num=episode_num,
+            beat_num=beat_num,
+            ctx=ctx,
+        )
+    finally:
+        await close_store_quietly(ctx.get("store"))
 
 
 def _catalog_video_model_configs() -> dict[str, dict[str, Any]]:
@@ -1455,11 +1503,14 @@ async def compose_video(
     project_name = resolved.project_name
     output_dir = resolved.output_dir
     store = (
-        await make_sqlite_store_for_context(ctx)
+        await make_sqlite_store_for_context(ctx, load_graph_state=False)
         if ctx
         else await make_sqlite_store(username, project_name)
     )
-    beats = await store.get_beats_as_dicts(episode_num)
+    try:
+        beats = await store.get_beats_as_dicts(episode_num)
+    finally:
+        await close_store_quietly(store)
     if not beats:
         return {"ok": False, "error": f"No beats found for episode {episode_num}"}
 
@@ -1747,14 +1798,17 @@ async def audio_generation_billing_quote(
         else await make_sqlite_store(resolved.username, resolved.project_name)
     )
     mode = body.mode or "sync_changed"
-    beat_numbers, errors, billable_chars = await _audio_generation_plan(
-        store=store,
-        username=resolved.username,
-        project=resolved.project_name,
-        episode=episode_num,
-        beat_numbers=body.beat_numbers,
-        mode=mode,
-    )
+    try:
+        beat_numbers, errors, billable_chars = await _audio_generation_plan(
+            store=store,
+            username=resolved.username,
+            project=resolved.project_name,
+            episode=episode_num,
+            beat_numbers=body.beat_numbers,
+            mode=mode,
+        )
+    finally:
+        await close_store_quietly(store)
     quantity = len(beat_numbers)
     if quantity <= 0:
         return {
@@ -1823,20 +1877,23 @@ async def generate_audio(
         if ctx
         else await make_sqlite_store(username, project_name)
     )
-    beats = await store.get_beats_as_dicts(episode_num)
-
-    if not beats:
-        return {"ok": False, "error": f"No beats found for episode {episode_num}"}
-
     mode = body.mode or "sync_changed"
-    billable_beat_numbers, missing_voice, billable_chars = await _audio_generation_plan(
-        store=store,
-        username=username,
-        project=project_name,
-        episode=episode_num,
-        beat_numbers=body.beat_numbers,
-        mode=mode,
-    )
+    try:
+        beats = await store.get_beats_as_dicts(episode_num)
+
+        if not beats:
+            return {"ok": False, "error": f"No beats found for episode {episode_num}"}
+
+        billable_beat_numbers, missing_voice, billable_chars = await _audio_generation_plan(
+            store=store,
+            username=username,
+            project=project_name,
+            episode=episode_num,
+            beat_numbers=body.beat_numbers,
+            mode=mode,
+        )
+    finally:
+        await close_store_quietly(store)
     if missing_voice:
         return _voice_prereq_error_response(missing_voice)
     if not billable_beat_numbers:
@@ -2623,17 +2680,20 @@ async def generate_single_video(
         if ctx
         else await make_sqlite_store(username, project_name)
     )
-    return await enqueue_single_beat_video_for_context(
-        ctx=ctx,
-        username=username,
-        project_name=project_name,
-        output_dir=output_dir,
-        state_dir=resolved.state_dir,
-        store=store,
-        episode_num=episode_num,
-        beat_num=beat_num,
-        body=body,
-    )
+    try:
+        return await enqueue_single_beat_video_for_context(
+            ctx=ctx,
+            username=username,
+            project_name=project_name,
+            output_dir=output_dir,
+            state_dir=resolved.state_dir,
+            store=store,
+            episode_num=episode_num,
+            beat_num=beat_num,
+            body=body,
+        )
+    finally:
+        await close_store_quietly(store)
 
 
 async def enqueue_single_beat_video_for_context(
@@ -2648,6 +2708,9 @@ async def enqueue_single_beat_video_for_context(
     beat_num: int,
     body: SingleVideoRequest,
     beats: list[dict[str, Any]] | None = None,
+    prop_menu: list[Any] | None = None,
+    characters: list[Any] | None = None,
+    props: list[Any] | None = None,
 ) -> dict[str, Any]:
     """Validate and enqueue a single-beat video generation task."""
     # 加载 beat 数据
@@ -2655,6 +2718,16 @@ async def enqueue_single_beat_video_for_context(
     beat = next((b for b in beats if b.get("beat_number") == beat_num), None)
     if not beat:
         return {"ok": False, "error": f"Beat {beat_num} not found"}
+    resolved_characters = (
+        characters
+        if characters is not None
+        else (store.get_all_characters() if hasattr(store, "get_all_characters") else None)
+    )
+    resolved_props = (
+        props
+        if props is not None
+        else (store.get_all_props() if hasattr(store, "get_all_props") else None)
+    )
     backend_error = _validate_seedance_pro_dialogue_only([beat], body.video_backend)
     if backend_error:
         return {"ok": False, "error": backend_error}
@@ -2753,8 +2826,10 @@ async def enqueue_single_beat_video_for_context(
                     seedance2_config_json=request_config_json,
                 )
             beat_index = beats.index(beat)
-            episode_obj = _episode_from_store_or_none(store, episode_num)
-            prop_menu = await _runtime_prop_menu_with_global_props(store, episode_obj, beats)
+            resolved_prop_menu = prop_menu
+            if resolved_prop_menu is None:
+                episode_obj = _episode_from_store_or_none(store, episode_num)
+                resolved_prop_menu = await _runtime_prop_menu_with_global_props(store, episode_obj, beats)
             prepared = await _prepare_seedance2_api_beat(
                 store=store,
                 output_dir=output_dir,
@@ -2765,7 +2840,9 @@ async def enqueue_single_beat_video_for_context(
                 video_backend=body.video_backend,
                 resolution=body.resolution if "resolution" in body.model_fields_set else None,
                 ratio=body.ratio if "ratio" in body.model_fields_set else None,
-                prop_menu=prop_menu,
+                prop_menu=resolved_prop_menu,
+                characters=resolved_characters,
+                props=resolved_props,
             )
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
@@ -2796,8 +2873,10 @@ async def enqueue_single_beat_video_for_context(
                     seedance2_config_json=request_config_json,
                 )
             beat_index = beats.index(beat)
-            episode_obj = _episode_from_store_or_none(store, episode_num)
-            prop_menu = await _runtime_prop_menu_with_global_props(store, episode_obj, beats)
+            resolved_prop_menu = prop_menu
+            if resolved_prop_menu is None:
+                episode_obj = _episode_from_store_or_none(store, episode_num)
+                resolved_prop_menu = await _runtime_prop_menu_with_global_props(store, episode_obj, beats)
             prepared = await _prepare_happyhorse_api_beat(
                 output_dir=output_dir,
                 state_dir=Path(store.state_dir),
@@ -2810,7 +2889,9 @@ async def enqueue_single_beat_video_for_context(
                 duration=video_duration,
                 resolution=body.resolution if "resolution" in body.model_fields_set else None,
                 ratio=body.ratio if "ratio" in body.model_fields_set else None,
-                prop_menu=prop_menu,
+                prop_menu=resolved_prop_menu,
+                characters=resolved_characters,
+                props=resolved_props,
             )
             if prepared["config_json"] and hasattr(store, "update_beat_asset"):
                 await store.update_beat_asset(
@@ -2845,8 +2926,10 @@ async def enqueue_single_beat_video_for_context(
                     seedance2_config_json=request_config_json,
                 )
             beat_index = beats.index(beat)
-            episode_obj = _episode_from_store_or_none(store, episode_num)
-            prop_menu = await _runtime_prop_menu_with_global_props(store, episode_obj, beats)
+            resolved_prop_menu = prop_menu
+            if resolved_prop_menu is None:
+                episode_obj = _episode_from_store_or_none(store, episode_num)
+                resolved_prop_menu = await _runtime_prop_menu_with_global_props(store, episode_obj, beats)
             prepared = await _prepare_grok_video_api_beat(
                 output_dir=output_dir,
                 state_dir=Path(store.state_dir),
@@ -2859,7 +2942,9 @@ async def enqueue_single_beat_video_for_context(
                 duration=video_duration,
                 resolution=body.resolution if "resolution" in body.model_fields_set else None,
                 ratio=body.ratio if "ratio" in body.model_fields_set else None,
-                prop_menu=prop_menu,
+                prop_menu=resolved_prop_menu,
+                characters=resolved_characters,
+                props=resolved_props,
             )
             if prepared["config_json"] and hasattr(store, "update_beat_asset"):
                 await store.update_beat_asset(
@@ -2950,10 +3035,12 @@ async def enqueue_single_beat_video_for_context(
                     frame_path = None
                     last_frame_path = None
                     custom_panel_gen_mode = "all_reference"
-                    episode_obj = _episode_from_store_or_none(store, episode_num)
-                    prop_menu = await _runtime_prop_menu_with_global_props(
-                        store, episode_obj, beats
-                    )
+                    resolved_prop_menu = prop_menu
+                    if resolved_prop_menu is None:
+                        episode_obj = _episode_from_store_or_none(store, episode_num)
+                        resolved_prop_menu = await _runtime_prop_menu_with_global_props(
+                            store, episode_obj, beats
+                        )
                     next_beat = (
                         beats[beats.index(beat) + 1]
                         if beat in beats and beats.index(beat) + 1 < len(beats)
@@ -2968,7 +3055,9 @@ async def enqueue_single_beat_video_for_context(
                             getattr(store, "state_dir", None) or state_dir
                         ),
                         next_beat=next_beat,
-                        prop_menu=prop_menu,
+                        characters=resolved_characters,
+                        props=resolved_props,
+                        prop_menu=resolved_prop_menu,
                     )
                     _user_refs, declared_count, missing = resolve_beat_video_references(
                         list(merged_config.reference_image_paths),
@@ -3216,7 +3305,7 @@ async def batch_generate_episode_videos(
     body: BatchEpisodeVideoRequest | None = None,
     user: dict = Depends(get_api_user),
 ):
-    """批量生成本集缺失或选中的分镜视频（支持普通并发或尾帧锚点接力链）。"""
+    """批量并发生成本集缺失或选中的分镜视频。"""
     from novelvideo.project_config import load_project_config_from_state_dir
     from novelvideo.task_backend.limits import (
         ChannelTaskLimitExceeded,
@@ -3289,48 +3378,33 @@ async def batch_generate_episode_videos(
                 "message_code": empty_msg.code,
             }
 
-        if body.tail_anchor and len(target_beats) > 1:
-            from novelvideo.services.episode_autopilot import (
-                AutopilotOptions,
-                episode_autopilot_coordinator,
-            )
-
-            options = AutopilotOptions(
-                mode="two_stage",
-                video_backend=video_backend,
-                resolution=body.resolution,
-                ratio=body.ratio,
-                tail_anchor=True,
-                use_director_render=bool(body.use_director_render),
-                force_regenerate_videos=not bool(body.only_missing),
-                target_beat_numbers=tuple(target_beats),
-                skip_compose=True,
-            )
-            run = await episode_autopilot_coordinator.start_episode(
-                ctx,
-                episode=episode_num,
-                options=options,
-                start_phase="phase2",
-            )
-            chain_msg = lmsg(
-                "episode.workbench.batch.tailChainStarted",
-                f"已启动 {len(target_beats)} 个分镜的尾帧接力链式生成",
-                count=len(target_beats),
-                episode=episode_num,
-            )
-            return {
-                "ok": True,
-                "data": {
-                    "episode": episode_num,
-                    "tail_anchor_chain": True,
-                    "autopilot_run": run.to_dict(),
-                    "target_beats": target_beats,
-                    "skipped_beats": skipped_beats,
-                },
-                "message": message_text(chain_msg),
-                "message_code": chain_msg.code,
-                "message_params": dict(chain_msg.params or {}),
-            }
+        episode_obj = _episode_from_store_or_none(store, episode_num)
+        shared_prop_menu = await _runtime_prop_menu_with_global_props(
+            store, episode_obj, beats
+        )
+        shared_characters = (
+            store.get_all_characters() if hasattr(store, "get_all_characters") else None
+        )
+        shared_props = (
+            store.get_all_props() if hasattr(store, "get_all_props") else None
+        )
+        req_kwargs: dict[str, Any] = {
+            "video_backend": video_backend,
+            "use_director_render": bool(body.use_director_render),
+        }
+        if body.resolution is not None:
+            req_kwargs["resolution"] = body.resolution
+        if body.ratio is not None:
+            req_kwargs["ratio"] = body.ratio
+        if body.generate_audio is not None:
+            req_kwargs["generate_audio"] = body.generate_audio
+        if body.human_review is not None:
+            req_kwargs["human_review"] = body.human_review
+        if body.scene_optimize is not None:
+            req_kwargs["scene_optimize"] = body.scene_optimize
+        if body.audio_setting is not None:
+            req_kwargs["audio_setting"] = body.audio_setting
+        single_req = SingleVideoRequest(**req_kwargs)
 
         enqueued: list[dict[str, Any]] = []
         deferred_beats: list[int] = []
@@ -3340,23 +3414,6 @@ async def batch_generate_episode_videos(
             if limit_hit:
                 deferred_beats.append(beat_num)
                 continue
-            req_kwargs: dict[str, Any] = {
-                "video_backend": video_backend,
-                "use_director_render": bool(body.use_director_render),
-            }
-            if body.resolution is not None:
-                req_kwargs["resolution"] = body.resolution
-            if body.ratio is not None:
-                req_kwargs["ratio"] = body.ratio
-            if body.generate_audio is not None:
-                req_kwargs["generate_audio"] = body.generate_audio
-            if body.human_review is not None:
-                req_kwargs["human_review"] = body.human_review
-            if body.scene_optimize is not None:
-                req_kwargs["scene_optimize"] = body.scene_optimize
-            if body.audio_setting is not None:
-                req_kwargs["audio_setting"] = body.audio_setting
-            single_req = SingleVideoRequest(**req_kwargs)
             try:
                 res = await enqueue_single_beat_video_for_context(
                     ctx=ctx,
@@ -3369,6 +3426,9 @@ async def batch_generate_episode_videos(
                     beat_num=beat_num,
                     body=single_req,
                     beats=beats,
+                    prop_menu=shared_prop_menu,
+                    characters=shared_characters,
+                    props=shared_props,
                 )
             except (
                 ProjectTaskLimitExceeded,
@@ -3425,7 +3485,7 @@ async def batch_generate_episode_videos(
             "message_params": dict(batch_msg.params or {}),
         }
     finally:
-        await store.close()
+        await close_store_quietly(store)
 
 
 # ── 视频池查看 & 选择 ─────────────────────────────────────────────────────────
@@ -3567,24 +3627,27 @@ async def regenerate_beat_audio(
         if ctx
         else await make_sqlite_store(username, project_name)
     )
-    beats = await store.get_beats_as_dicts(episode_num)
+    try:
+        beats = await store.get_beats_as_dicts(episode_num)
 
-    beat = next((b for b in beats if b.get("beat_number") == beat_num), None)
-    if not beat:
-        # 按索引回退
-        if 1 <= beat_num <= len(beats):
-            beat = beats[beat_num - 1]
-        else:
-            return {"ok": False, "error": f"Beat {beat_num} not found"}
+        beat = next((b for b in beats if b.get("beat_number") == beat_num), None)
+        if not beat:
+            # 按索引回退
+            if 1 <= beat_num <= len(beats):
+                beat = beats[beat_num - 1]
+            else:
+                return {"ok": False, "error": f"Beat {beat_num} not found"}
 
-    billable_beat_numbers, missing_voice, billable_chars = await _audio_generation_plan(
-        store=store,
-        username=username,
-        project=project_name,
-        episode=episode_num,
-        beat_numbers=[beat_num],
-        mode="redo_selected",
-    )
+        billable_beat_numbers, missing_voice, billable_chars = await _audio_generation_plan(
+            store=store,
+            username=username,
+            project=project_name,
+            episode=episode_num,
+            beat_numbers=[beat_num],
+            mode="redo_selected",
+        )
+    finally:
+        await close_store_quietly(store)
     if missing_voice:
         return _voice_prereq_error_response(missing_voice)
     if not billable_beat_numbers:
@@ -3644,11 +3707,14 @@ async def export_srt(project: str, episode_num: int, user: dict = Depends(get_ap
 
     # 从图谱读取 beats
     store = (
-        await make_sqlite_store_for_context(resolved.ctx)
+        await make_sqlite_store_for_context(resolved.ctx, load_graph_state=False)
         if resolved.ctx
         else await make_sqlite_store(resolved.username, resolved.project_name)
     )
-    beats = await store.get_beats_as_dicts(episode_num)
+    try:
+        beats = await store.get_beats_as_dicts(episode_num)
+    finally:
+        await close_store_quietly(store)
 
     if not beats:
         return {"ok": False, "error": "No beats in script"}
@@ -3696,7 +3762,6 @@ async def export_final_video(
 @router.post("/projects/{project}/episodes/{episode_num}/export/zip")
 async def export_zip(project: str, episode_num: int, user: dict = Depends(get_api_user)):
     """打包指定集的所有资源为 ZIP 文件下载。"""
-    import asyncio
     import zipfile
     import tempfile
 
@@ -3708,11 +3773,14 @@ async def export_zip(project: str, episode_num: int, user: dict = Depends(get_ap
     project_name = resolved.project_name
     project_dir = resolved.project_dir
     store = (
-        await make_sqlite_store_for_context(resolved.ctx)
+        await make_sqlite_store_for_context(resolved.ctx, load_graph_state=False)
         if resolved.ctx
         else await make_sqlite_store(resolved.username, project_name)
     )
-    beats = await store.get_beats_as_dicts(episode_num)
+    try:
+        beats = await store.get_beats_as_dicts(episode_num)
+    finally:
+        await close_store_quietly(store)
 
     ep_tag = f"ep{episode_num:03d}"
     paths = PathResolver(str(project_dir), episode_num)

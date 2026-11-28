@@ -182,17 +182,26 @@ def collect_seedance2_video_prereq_errors(
     episode: int,
     beats: list[dict[str, Any]],
     characters: list[Any] | None = None,
+    props: list[Any] | None = None,
     prop_menu: list[Any] | None = None,
     video_backend: str | None = None,
 ) -> list[Seedance2VideoPrereqError]:
     """Return missing/invalid Seedance 2.0 project references before video generation."""
 
+    from novelvideo.seedance2_i2v.assets import load_seedance2_project_catalog
     from novelvideo.video_duration import seedance2_media_limits_for_backend
 
     limits = seedance2_media_limits_for_backend(video_backend)
     max_audios = int(limits["max_audios"])
     project_output = Path(project_output)
     default_ratio = default_seedance2_ratio_for_state_dir(state_dir)
+    resolved_characters, resolved_props, resolved_prop_menu = load_seedance2_project_catalog(
+        project_output,
+        episode,
+        characters=characters,
+        props=props,
+        prop_menu=prop_menu,
+    )
     errors: list[Seedance2VideoPrereqError] = []
     for index, beat in enumerate(beats):
         config = parse_seedance2_config(
@@ -207,8 +216,9 @@ def collect_seedance2_video_prereq_errors(
             mode=config.mode,
             state_dir=state_dir,
             next_beat=next_beat,
-            characters=characters,
-            prop_menu=prop_menu,
+            characters=resolved_characters,
+            props=resolved_props,
+            prop_menu=resolved_prop_menu,
         )
         final_prompt = str(config.final_prompt or "").strip()
         resolved_user_references, _declared_count, missing_user_references = (
@@ -278,6 +288,7 @@ async def prepare_seedance2_generation_inputs(
     ratio: str = "9:16",
     next_beat: dict[str, Any] | None = None,
     characters: list[Any] | None = None,
+    props: list[Any] | None = None,
     prop_menu: list[Any] | None = None,
     video_backend: str | None = None,
 ) -> Seedance2PreparedGeneration:
@@ -301,6 +312,7 @@ async def prepare_seedance2_generation_inputs(
         state_dir=state_dir,
         next_beat=next_beat,
         characters=characters,
+        props=props,
         prop_menu=prop_menu,
     )
     resolved_user_references, _declared_count, missing_user_references = (

@@ -36,7 +36,6 @@ class AutopilotStartRequest(BaseModel):
     video_backend: Optional[str] = None
     resolution: Optional[str] = None
     ratio: Optional[str] = None
-    tail_anchor: bool = False
     max_segment_seconds: int = Field(default=30, ge=5, le=60)
     max_retries: int = Field(default=2, ge=0, le=5)
     max_concurrent_videos: int = Field(default=4, ge=1, le=10)
@@ -56,7 +55,6 @@ class AutopilotContinueRequest(BaseModel):
     video_backend: Optional[str] = None
     resolution: Optional[str] = None
     ratio: Optional[str] = None
-    tail_anchor: Optional[bool] = None
     max_segment_seconds: Optional[int] = Field(default=None, ge=5, le=60)
     max_retries: Optional[int] = Field(default=None, ge=0, le=5)
     max_concurrent_videos: Optional[int] = Field(default=None, ge=1, le=10)
@@ -76,7 +74,6 @@ def _build_options(body: AutopilotStartRequest) -> AutopilotOptions:
         video_backend=body.video_backend,
         resolution=body.resolution,
         ratio=body.ratio,
-        tail_anchor=body.tail_anchor,
         max_segment_seconds=body.max_segment_seconds,
         max_retries=body.max_retries,
         max_concurrent_videos=body.max_concurrent_videos,
