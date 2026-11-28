@@ -2136,6 +2136,7 @@ class EpisodeAutopilotCoordinator:
                     f"第 {ep_num} 集脚本生成失败：{terminal.error or terminal.status}",
                     step="script_generation",
                 )
+            await self._ensure_episode_asset_images(store, run, owner_token)
             sql = await self._open_project_sqlite(ctx)
             try:
                 beats = sorted(

@@ -402,11 +402,15 @@ class S9ScriptWritingWorkflow:
         # Option B: persist Stage 1 beats + continuity bible immediately so UI can preview while Stage 2 runs
         await self.cognee_store.persist_narration_script(script)
 
-        # Sync any cross-episode project props reused by beats into this episode's prop_menu
-        # so the workbench treats them as planned episode props (not stale/removed).
+        # Sync any cross-episode project props and scenes reused by beats into this episode's menus
+        # so the workbench and manifest treat them as planned episode assets (not unbound/stale).
         prop_menu = list(getattr(episode, "prop_menu", []) or [])
         existing_menu_prop_ids = {
-            str(getattr(item, "prop_id", "") or getattr(item, "name", "") or "").strip()
+            str(
+                (item.get("prop_id") or item.get("name"))
+                if isinstance(item, dict)
+                else (getattr(item, "prop_id", "") or getattr(item, "name", ""))
+            ).strip()
             for item in prop_menu
         }
         project_props_by_name = {
@@ -443,13 +447,79 @@ class S9ScriptWritingWorkflow:
                     description=str(getattr(proj_prop, "description", "") or ""),
                 )
             )
+
+        scene_menu = list(getattr(episode, "scene_menu", []) or [])
+        existing_menu_scene_ids: set[str] = set()
+        for item in scene_menu:
+            sid = str(
+                item.get("scene_id", "") if isinstance(item, dict) else getattr(item, "scene_id", "")
+            ).strip()
+            vid = str(
+                item.get("variant_id", "")
+                if isinstance(item, dict)
+                else getattr(item, "variant_id", "")
+            ).strip()
+            if sid:
+                existing_menu_scene_ids.add(sid)
+                if vid:
+                    existing_menu_scene_ids.add(f"{sid}_{vid}")
+        project_scenes_by_name = {
+            str(getattr(sc, "name", "") or "").strip(): sc
+            for sc in scenes or []
+            if str(getattr(sc, "name", "") or "").strip()
+        }
+        reused_scene_candidates: list[tuple[str, str]] = []
+        for seg_slots in per_segment_slots:
+            for slot in seg_slots:
+                if slot.asset_kind in {"scene", "scene_reverse"} and slot.asset_id:
+                    reused_scene_candidates.append(
+                        (str(slot.asset_id).strip(), str(slot.variant_id or "").strip())
+                    )
+        for seg in plan.segments:
+            for shot in seg.shots:
+                raw_sid = str(getattr(shot, "scene_id", "") or "").strip()
+                raw_vid = str(getattr(shot, "scene_variant_id", "") or "").strip()
+                if raw_sid:
+                    reused_scene_candidates.append((raw_sid, raw_vid))
+
+        added_scene_items: list[Any] = []
+        for clean_sid, clean_vid in reused_scene_candidates:
+            if not clean_sid:
+                continue
+            plate_name = f"{clean_sid}_{clean_vid}" if clean_vid else clean_sid
+            if plate_name in existing_menu_scene_ids or clean_sid in existing_menu_scene_ids:
+                continue
+            proj_scene = project_scenes_by_name.get(plate_name) or project_scenes_by_name.get(clean_sid)
+            if proj_scene is None:
+                continue
+            matched_name = str(getattr(proj_scene, "name", "") or "").strip()
+            if not matched_name or matched_name in existing_menu_scene_ids:
+                continue
+            from novelvideo.models import SceneMenuItem
+
+            existing_menu_scene_ids.add(matched_name)
+            added_scene_items.append(
+                SceneMenuItem(
+                    scene_id=matched_name,
+                    base_scene_id=str(getattr(proj_scene, "base_scene_id", "") or ""),
+                    variant_id=str(getattr(proj_scene, "variant_id", "") or ""),
+                    time_of_day=str(getattr(proj_scene, "time_of_day", "") or ""),
+                )
+            )
+
+        patch_fields: dict[str, Any] = {}
         if added_prop_items:
             prop_menu = [*prop_menu, *added_prop_items]
+            patch_fields["prop_menu"] = prop_menu
+        if added_scene_items:
+            scene_menu = [*scene_menu, *added_scene_items]
+            patch_fields["scene_menu"] = scene_menu
+        if patch_fields:
             if callable(getattr(self.cognee_store, "patch_episode", None)):
                 try:
-                    await self.cognee_store.patch_episode(episode_num, prop_menu=prop_menu)
+                    await self.cognee_store.patch_episode(episode_num, **patch_fields)
                 except Exception as exc:
-                    logger.warning("同步跨集复用道具到第 %d 集 prop_menu 失败: %s", episode_num, exc)
+                    logger.warning("同步跨集复用资产到第 %d 集菜单失败: %s", episode_num, exc)
 
         report_progress(
             0.50,

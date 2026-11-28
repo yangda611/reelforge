@@ -859,6 +859,14 @@ def _find_prop(prop_id: str, props: list[Any]) -> Any | None:
         aliases = list(getattr(prop, "aliases", []) or [])
         if lookup == name or lookup in {_text(alias) for alias in aliases}:
             return prop
+    lookup_norm = " ".join(lookup.split()).lower()
+    for prop in props or []:
+        name = _text(getattr(prop, "name", ""))
+        aliases = list(getattr(prop, "aliases", []) or [])
+        if lookup_norm == " ".join(name.split()).lower() or any(
+            lookup_norm == " ".join(_text(alias).split()).lower() for alias in aliases
+        ):
+            return prop
     return None
 
 
@@ -1493,6 +1501,33 @@ def build_seedance2_project_assets(
                         base_candidate = canonical_scene_master_path(project_output, base_sid)
                         if base_candidate.exists():
                             candidate = base_candidate
+                    if not candidate.exists() and existing_scene_names:
+                        from novelvideo.s9_storyboard import _match_scene_id
+
+                        matched_sid, matched_vid = _match_scene_id(
+                            sid,
+                            None,
+                            scenes=[
+                                {"name": name, "aliases": []}
+                                for name in sorted(existing_scene_names)
+                            ],
+                        )
+                        for fallback_name in (
+                            f"{matched_sid}_{matched_vid}"
+                            if (matched_sid and matched_vid)
+                            else "",
+                            matched_sid,
+                        ):
+                            if not fallback_name:
+                                continue
+                            matched_candidate = canonical_scene_master_path(
+                                project_output, fallback_name
+                            )
+                            if matched_candidate.exists():
+                                candidate = matched_candidate
+                                label_key = fallback_name
+                                sid = matched_sid
+                                break
                     resolved_master_str = str(candidate)
                     if resolved_master_str in seen_master_paths:
                         continue

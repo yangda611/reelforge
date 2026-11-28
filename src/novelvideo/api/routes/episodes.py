@@ -77,7 +77,12 @@ def _dump_episode_items(items):
     return data
 
 
-def _episode_detail_payload(ep, episode_num: int) -> dict:
+def _episode_detail_payload(
+    ep,
+    episode_num: int,
+    *,
+    s9_preview_meta_override: dict[str, Any] | None = None,
+) -> dict:
     content_summary = getattr(ep, "content_summary", "") or getattr(ep, "summary", "") or ""
     return {
         "number": getattr(ep, "number", episode_num),
@@ -93,7 +98,11 @@ def _episode_detail_payload(ep, episode_num: int) -> dict:
         "identity_default_map": dict(getattr(ep, "identity_default_map", {}) or {}),
         "scene_menu": _dump_episode_items(getattr(ep, "scene_menu", []) or []),
         "prop_menu": _dump_episode_items(getattr(ep, "prop_menu", []) or []),
-        "s9_preview_meta": _parse_s9_preview_meta(ep),
+        "s9_preview_meta": (
+            s9_preview_meta_override
+            if s9_preview_meta_override is not None
+            else _parse_s9_preview_meta(ep)
+        ),
     }
 
 
@@ -106,6 +115,38 @@ def _parse_s9_preview_meta(ep: Any) -> dict[str, Any]:
         return parsed if isinstance(parsed, dict) else {}
     except (TypeError, json.JSONDecodeError):
         return {}
+
+
+async def _hydrated_episode_detail_payload(
+    store: Any,
+    ep: Any,
+    episode_num: int,
+    *,
+    output_dir: str | Path | None,
+) -> dict:
+    raw_meta = _parse_s9_preview_meta(ep)
+    hydrated_meta: dict[str, Any] | None = None
+    if raw_meta and output_dir:
+        from novelvideo.s9_storyboard import compute_s9_manifest_with_live_status
+
+        chars = list(store.get_all_characters() or []) if hasattr(store, "get_all_characters") else []
+        if not chars and hasattr(store, "list_characters"):
+            chars = list(await store.list_characters() or [])
+        scenes = list(store.get_all_scenes() or []) if hasattr(store, "get_all_scenes") else []
+        if not scenes and hasattr(store, "list_scenes"):
+            scenes = list(await store.list_scenes() or [])
+        props = list(store.get_all_props() or []) if hasattr(store, "get_all_props") else []
+        if not props and hasattr(store, "list_props"):
+            props = list(await store.list_props() or [])
+        hydrated_meta = compute_s9_manifest_with_live_status(
+            raw_meta,
+            output_dir=output_dir,
+            characters=chars,
+            episode=ep,
+            scenes=scenes,
+            props=props,
+        )
+    return _episode_detail_payload(ep, episode_num, s9_preview_meta_override=hydrated_meta)
 
 
 def _asset_compiler_cls():
@@ -180,7 +221,9 @@ async def _plan_episode_assets(
                         "total_count": len(scene_menu_data),
                         "new_count": new_count,
                         "scene_menu": scene_menu_data,
-                        "episode": _episode_detail_payload(episode, episode_num),
+                        "episode": await _hydrated_episode_detail_payload(
+                            store, episode, episode_num, output_dir=resolved.output_dir
+                        ),
                         "logs": logs,
                     },
                 }
@@ -201,7 +244,9 @@ async def _plan_episode_assets(
                         "total_count": len(prop_menu_data),
                         "auto_promoted_props": promoted_props,
                         "prop_menu": prop_menu_data,
-                        "episode": _episode_detail_payload(episode, episode_num),
+                        "episode": await _hydrated_episode_detail_payload(
+                            store, episode, episode_num, output_dir=resolved.output_dir
+                        ),
                         "logs": logs,
                     },
                 }
@@ -376,7 +421,12 @@ async def get_episode_detail(project: str, episode_num: int, user: dict = Depend
         if episode is None:
             return {"ok": False, "error": f"Episode {episode_num} not found"}
 
-        return {"ok": True, "data": _episode_detail_payload(episode, episode_num)}
+        return {
+            "ok": True,
+            "data": await _hydrated_episode_detail_payload(
+                store, episode, episode_num, output_dir=resolved.output_dir
+            ),
+        }
     finally:
         await close_store_quietly(store)
 
@@ -719,7 +769,12 @@ async def update_episode(
 
         # 返回更新后的集信息
         ep = store.get_episode(episode_num)
-        return {"ok": True, "data": _episode_detail_payload(ep, episode_num)}
+        return {
+            "ok": True,
+            "data": await _hydrated_episode_detail_payload(
+                store, ep, episode_num, output_dir=resolved.output_dir
+            ),
+        }
     finally:
         await close_store_quietly(store)
 

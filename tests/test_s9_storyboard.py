@@ -2341,10 +2341,359 @@ async def test_s9_streaming_emits_heartbeat_logs_with_chunk_count(monkeypatch):
     assert any("Stage 1A · 全局骨架规划" in line and "流式" in line for line in logs)
 
 
+def test_s9_match_scene_and_prop_anchors_sublocations_strips_time_and_suppresses_subsumed_props():
+    from novelvideo.models import NovelProp, NovelScene
+    from novelvideo.s9_storyboard import _match_prop_id, _match_scene_id
+
+    ep = NovelEpisode(
+        number=1,
+        title="早点摊",
+        identity_ids=["陈小满_日常"],
+        scene_menu=[SceneMenuItem(scene_id="高铁站候车室")],
+        prop_menu=[PropMenuItem(prop_id="红色塑料袋")],
+    )
+    scenes = [
+        NovelScene(name="高铁站候车室", scene_type="interior"),
+        NovelScene(name="省城老旧出租屋楼道", scene_type="interior"),
+        NovelScene(name="山脚老街早点摊", scene_type="exterior"),
+        NovelScene(name="老屋", scene_type="interior"),
+        NovelScene(name="一楼走廊", scene_type="interior"),
+        NovelScene(name="二楼走廊", scene_type="interior"),
+    ]
+    props = [
+        NovelProp(name="红色塑料袋", description="红色薄塑料袋"),
+        NovelProp(name="塑料袋", description="旧条目"),
+        NovelProp(name="九孔铸铁煎盘", aliases=["多孔铸铁圆盘"]),
+    ]
+
+    # Time suffixes & micro-zone sublocations anchor cleanly back to physical parent scene
+    assert _match_scene_id("山脚老街早点摊_清晨", ep, scenes=scenes) == ("山脚老街早点摊", "")
+    assert _match_scene_id("早点摊炉灶前 次日", ep, scenes=scenes) == ("山脚老街早点摊", "")
+    assert _match_scene_id("早点摊旁石阶路", ep, scenes=scenes) == ("山脚老街早点摊", "")
+    assert _match_scene_id("早点摊内", ep, scenes=scenes) == ("山脚老街早点摊", "")
+    assert _match_scene_id("老屋木桌前", ep, scenes=scenes) == ("老屋", "")
+    # Ambiguous stem ("走廊") across multiple scenes is NOT wrongly collapsed
+    assert _match_scene_id("走廊尽头", ep, scenes=scenes) == ("走廊尽头", "")
+    # Alias matching on props collapses synonym back to canonical prop
+    assert _match_prop_id("多孔铸铁圆盘", ep, props=props) == "九孔铸铁煎盘"
+
+    char = NovelCharacter(name="陈小满")
+    char.identities = [
+        CharacterIdentity(identity_id="陈小满_日常", character_name="陈小满", identity_name="日常")
+    ]
+    raw_plan = S9StoryboardPlan(
+        asset_manifest=[
+            S9AssetManifestItem(slot_label="@图片1", media_type="image", asset_kind="identity", name="陈小满", asset_id="陈小满_日常"),
+            S9AssetManifestItem(slot_label="@图片2", media_type="image", asset_kind="scene", name="山脚老街早点摊_清晨", asset_id="山脚老街早点摊_清晨"),
+            S9AssetManifestItem(slot_label="@图片3", media_type="image", asset_kind="prop", name="塑料袋", asset_id="塑料袋"),
+        ],
+        segments=[
+            S9SegmentPlan(
+                segment_number=1,
+                title="清晨出摊",
+                planned_duration_seconds=8,
+                story_beat="陈小满在早点摊忙活。",
+                shots=[
+                    S9SubShot(
+                        shot_number=1,
+                        planned_duration_seconds=4,
+                        start_seconds=0,
+                        end_seconds=4,
+                        content="陈小满提着红色塑料袋走进早点摊。",
+                        identity_ids=["陈小满_日常"],
+                        scene_id="山脚老街早点摊_清晨",
+                        prop_ids=["红色塑料袋"],
+                    ),
+                    S9SubShot(
+                        shot_number=2,
+                        planned_duration_seconds=4,
+                        start_seconds=4,
+                        end_seconds=8,
+                        content="灶火升起，她擦拭多孔铸铁圆盘。",
+                        identity_ids=["陈小满_日常"],
+                        scene_id="早点摊炉灶前 次日",
+                        prop_ids=["多孔铸铁圆盘"],
+                    ),
+                ],
+            ),
+            S9SegmentPlan(
+                segment_number=2,
+                title="摊前忙碌",
+                planned_duration_seconds=6,
+                story_beat="陈小满端出煎饼。",
+                shots=[
+                    S9SubShot(
+                        shot_number=1,
+                        planned_duration_seconds=6,
+                        start_seconds=0,
+                        end_seconds=6,
+                        content="陈小满在摊位递出餐袋。",
+                        identity_ids=["陈小满_日常"],
+                        scene_id="早点摊内",
+                        prop_ids=[],
+                    ),
+                ],
+            ),
+        ],
+    )
+    plan, _slots = normalize_s9_storyboard_plan(
+        raw_plan,
+        max_segment_seconds=30,
+        characters=[char],
+        episode=ep,
+        scenes=scenes,
+        props=props,
+    )
+    scene_manifest_ids = [m.asset_id for m in plan.asset_manifest if m.asset_kind == "scene"]
+    prop_manifest_ids = [m.asset_id for m in plan.asset_manifest if m.asset_kind == "prop"]
+    assert scene_manifest_ids == ["山脚老街早点摊"]
+    assert prop_manifest_ids == ["红色塑料袋", "九孔铸铁煎盘"]
+    assert "塑料袋" not in plan.segments[0].shots[0].prop_ids
 
 
+def test_compute_manifest_status_uses_global_assets_disk_fallback_and_legacy_sublocations(tmp_path):
+    from novelvideo.models import NovelProp, NovelScene
+    from novelvideo.s9_storyboard import compute_s9_manifest_with_live_status
+
+    proj = tmp_path / "proj"
+    for scene_name in ("山脚老街早点摊", "省城老旧出租屋楼道"):
+        p = proj / "assets" / "scenes" / scene_name / "master.png"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"png-scene")
+    for prop_name in ("红色塑料袋", "九孔铸铁煎盘"):
+        p = proj / "assets" / "props" / prop_name / "reference_3view.png"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"png-prop")
+
+    # Episode menus intentionally empty (simulates cross-episode reuse or legacy snapshot)
+    ep = SimpleNamespace(number=2, scene_menu=[], prop_menu=[])
+    scenes = [
+        NovelScene(name="山脚老街早点摊", scene_type="exterior"),
+        NovelScene(name="省城老旧出租屋楼道", scene_type="interior"),
+        NovelScene(name="未画图场景", scene_type="interior"),
+    ]
+    props = [
+        NovelProp(name="红色塑料袋"),
+        NovelProp(name="九孔铸铁煎盘"),
+        NovelProp(name="未画图道具"),
+    ]
+
+    hydrated = compute_s9_manifest_with_live_status(
+        {
+            "asset_manifest": [
+                {"slot_label": "@图片1", "media_type": "image", "asset_kind": "scene", "name": "省城老旧出租屋楼道", "asset_id": "省城老旧出租屋楼道"},
+                {"slot_label": "@图片2", "media_type": "image", "asset_kind": "scene", "name": "山脚老街早点摊_清晨", "asset_id": "山脚老街早点摊_清晨"},
+                {"slot_label": "@图片3", "media_type": "image", "asset_kind": "scene", "name": "早点摊炉灶前 次日", "asset_id": "早点摊炉灶前 次日"},
+                {"slot_label": "@图片4", "media_type": "image", "asset_kind": "scene", "name": "未画图场景", "asset_id": "未画图场景"},
+                {"slot_label": "@图片5", "media_type": "image", "asset_kind": "prop", "name": "红色塑料袋", "asset_id": "红色塑料袋"},
+                {"slot_label": "@图片6", "media_type": "image", "asset_kind": "prop", "name": "未画图道具", "asset_id": "未画图道具"},
+            ]
+        },
+        output_dir=proj,
+        characters=[],
+        episode=ep,
+        scenes=scenes,
+        props=props,
+    )
+    assert [item["status_label"] for item in hydrated["asset_manifest"]] == [
+        "已就绪",
+        "已就绪",
+        "已就绪",
+        "待绑定",
+        "已就绪",
+        "待绑定",
+    ]
+
+    # Legacy beat carrying "早点摊内" still resolves on disk for Seedance2 video submission
+    beat = {
+        "beat_number": 1,
+        "audio_type": "silence",
+        "scene_ref": {"scene_id": "早点摊内"},
+        "detected_props": ["九孔铸铁煎盘"],
+        "s9_subshots": [
+            {
+                "shot_number": 1,
+                "scene_id": "早点摊内",
+                "prop_ids": ["九孔铸铁煎盘"],
+                "content": "点亮煤炉。",
+            }
+        ],
+        "s9_segment_meta": {
+            "segment_number": 1,
+            "segment_asset_slots": [
+                {"slot": 1, "media_type": "image", "asset_kind": "scene", "name": "早点摊内", "asset_id": "早点摊内"},
+                {"slot": 2, "media_type": "image", "asset_kind": "prop", "name": "九孔铸铁煎盘", "asset_id": "九孔铸铁煎盘"},
+            ],
+        },
+    }
+    assets = build_seedance2_project_assets(
+        project_output=proj,
+        episode=2,
+        beat=beat,
+        mode=Seedance2I2VMode.MULTIMODAL_REFERENCE,
+        state_dir=proj,
+        characters=[],
+    )
+    scene_assets = [a for a in assets if a.key.startswith("scene:") and a.exists]
+    assert len(scene_assets) == 1
+    assert scene_assets[0].path == proj / "assets" / "scenes" / "山脚老街早点摊" / "master.png"
+    rebound, ordered, missing = rebind_s9_prompt_with_active_assets(
+        "【参考职责】@图片1场景 @图片2煎盘",
+        slots=build_s9_slots_from_beat(beat)[2],
+        assets=assets,
+    )
+    assert missing == []
+    assert len(ordered) == 2
+    assert "@图片1" in rebound and "@图片2" in rebound
 
 
+@pytest.mark.asyncio
+async def test_s9_workflow_syncs_reused_project_scenes_and_props_and_api_hydrates_both_routes(
+    monkeypatch,
+    tmp_path,
+):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
 
+    from novelvideo.api.routes import episodes as ep_routes
+    from novelvideo.api.routes import scripts as script_routes
+    from novelvideo.models import NovelProp, NovelScene
+    from novelvideo.workflows import s9_script_writing as wf_mod
 
+    patched_calls: list[tuple[int, dict]] = []
+    project_out = tmp_path / "output"
+    scene_img = project_out / "assets" / "scenes" / "山脚老街早点摊" / "master.png"
+    scene_img.parent.mkdir(parents=True, exist_ok=True)
+    scene_img.write_bytes(b"png-scene")
+    prop_img = project_out / "assets" / "props" / "九孔铸铁煎盘" / "reference_3view.png"
+    prop_img.parent.mkdir(parents=True, exist_ok=True)
+    prop_img.write_bytes(b"png-prop")
 
+    ep_obj = NovelEpisode(
+        number=4,
+        title="第4集",
+        identity_ids=["陈小满_日常"],
+        scene_menu=[],
+        prop_menu=[],
+    )
+    persisted_scripts: list[dict] = []
+
+    class _StubStore:
+        state_dir = str(tmp_path / "state")
+
+        def get_episode(self, _num):
+            return ep_obj
+
+        def get_all_characters(self):
+            return [
+                SimpleNamespace(
+                    name="陈小满",
+                    aliases=[],
+                    identities=[SimpleNamespace(identity_id="陈小满_日常", identity_name="日常", portraits=[])],
+                    reference_audio_path="",
+                )
+            ]
+
+        async def list_scenes(self):
+            return [NovelScene(name="山脚老街早点摊", scene_type="exterior")]
+
+        async def list_props(self):
+            return [NovelProp(name="九孔铸铁煎盘", description="铸铁煎盘")]
+
+        async def persist_narration_script(self, script):
+            meta_json = getattr(script, "s9_preview_meta_json", "{}")
+            ep_obj.s9_preview_meta_json = meta_json
+            persisted_scripts.append(
+                {
+                    "episode": 4,
+                    "beats": [b.model_dump(mode="json") for b in script.beats],
+                    "s9_preview_meta": json.loads(meta_json),
+                }
+            )
+
+        async def get_script_as_dict(self, _num):
+            return dict(persisted_scripts[-1]) if persisted_scripts else None
+
+        async def patch_episode(self, ep_num, **fields):
+            patched_calls.append((ep_num, fields))
+            if "scene_menu" in fields:
+                ep_obj.scene_menu = fields["scene_menu"]
+            if "prop_menu" in fields:
+                ep_obj.prop_menu = fields["prop_menu"]
+
+    raw_plan = S9StoryboardPlan(
+        segments=[
+            S9SegmentPlan(
+                segment_number=1,
+                title="摊前开火",
+                planned_duration_seconds=8,
+                story_beat="陈小满在山脚老街早点摊刷煎盘。",
+                shots=[
+                    S9SubShot(
+                        shot_number=1,
+                        planned_duration_seconds=8,
+                        start_seconds=0,
+                        end_seconds=8,
+                        content="陈小满刷洗九孔铸铁煎盘。",
+                        identity_ids=["陈小满_日常"],
+                        scene_id="山脚老街早点摊",
+                        prop_ids=["九孔铸铁煎盘"],
+                        audio_type="silence",
+                    )
+                ],
+            )
+        ]
+    )
+
+    async def fake_stage1(**_kw):
+        return raw_plan
+
+    async def fake_stage2_all(**_kw):
+        return ["【参考职责】\n- @图片1：陈小满。\n\n分镜1（0秒到8秒）：刷煎盘。"]
+
+    monkeypatch.setattr(wf_mod, "run_s9_stage1_plan", fake_stage1)
+    monkeypatch.setattr(wf_mod, "generate_all_s9_segment_prompts", fake_stage2_all)
+
+    stub_store = _StubStore()
+    wf = wf_mod.S9ScriptWritingWorkflow(
+        cognee_store=stub_store,
+        output_dir=str(project_out),
+    )
+    await wf.run(episode_num=4, source_text="陈小满清晨在早点摊准备工具。")
+
+    assert len(patched_calls) == 1
+    assert [item.scene_id for item in ep_obj.scene_menu] == ["山脚老街早点摊"]
+    assert [item.prop_id for item in ep_obj.prop_menu] == ["九孔铸铁煎盘"]
+
+    async def _resolve_scope(_project, _user, required_role="viewer"):
+        return SimpleNamespace(
+            ctx=None,
+            username="alice",
+            project_name="demo",
+            project_dir=project_out,
+            output_dir=str(project_out),
+            state_dir=str(tmp_path / "state"),
+            runtime_dir=str(tmp_path / "runtime"),
+        )
+
+    async def _make_store(_u, _p):
+        return stub_store
+
+    monkeypatch.setattr(script_routes, "resolve_project_scope", _resolve_scope)
+    monkeypatch.setattr(script_routes, "make_sqlite_store", _make_store)
+    monkeypatch.setattr(ep_routes, "resolve_project_scope", _resolve_scope)
+    monkeypatch.setattr(ep_routes, "make_sqlite_store", _make_store)
+
+    app = FastAPI()
+    app.include_router(script_routes.router, prefix="/api/v1")
+    app.include_router(ep_routes.router, prefix="/api/v1")
+    app.dependency_overrides[script_routes.get_api_user] = lambda: {"username": "alice"}
+    app.dependency_overrides[ep_routes.get_api_user] = lambda: {"username": "alice"}
+    client = TestClient(app)
+
+    script_res = client.get("/api/v1/projects/demo/episodes/4/script").json()
+    ep_res = client.get("/api/v1/projects/demo/episodes/4").json()
+    for payload in (script_res["data"]["s9_preview_meta"], ep_res["data"]["s9_preview_meta"]):
+        statuses = {item["name"]: item["status_label"] for item in payload["asset_manifest"]}
+        assert statuses["山脚老街早点摊"] == "已就绪"
+        assert statuses["九孔铸铁煎盘"] == "已就绪"

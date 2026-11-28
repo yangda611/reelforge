@@ -92,14 +92,22 @@ async def get_script(project: str, episode_num: int, user: dict = Depends(get_ap
                 from novelvideo.s9_storyboard import compute_s9_manifest_with_live_status
 
                 ep_obj = store.get_episode(episode_num)
-                chars = list(store.get_all_characters() or [])
+                chars = list(store.get_all_characters() or []) if hasattr(store, "get_all_characters") else []
                 if not chars and hasattr(store, "list_characters"):
                     chars = list(await store.list_characters() or [])
+                scenes = list(store.get_all_scenes() or []) if hasattr(store, "get_all_scenes") else []
+                if not scenes and hasattr(store, "list_scenes"):
+                    scenes = list(await store.list_scenes() or [])
+                props = list(store.get_all_props() or []) if hasattr(store, "get_all_props") else []
+                if not props and hasattr(store, "list_props"):
+                    props = list(await store.list_props() or [])
                 script_data["s9_preview_meta"] = compute_s9_manifest_with_live_status(
                     raw_meta,
                     output_dir=resolved.output_dir,
                     characters=chars,
                     episode=ep_obj,
+                    scenes=scenes,
+                    props=props,
                 )
             return {"ok": True, "data": script_data}
     except Exception as exc:

@@ -693,8 +693,8 @@ def build_s9_stage1_system_prompt(
   - `asset_manifest`：列出全集通用 `@图片1..N`（角色→场景→道具顺序）和 `@音频1..M`（有实际发声角色，含对白与角色OS）。
   - **每个分镜（`S9SubShot`）必须绑定资产字段**：
     - `identity_ids`：必须填入本镜出场或发声的全部角色身份ID（精确选用给定【已规划角色与身份】里的 `identity_id`，如 `["林默_青年时期"]`），禁止留空 `[]`（仅纯无人空镜除外）；
-    - `scene_id`（与 `scene_variant_id`）：必须填入本镜所在场景ID（精确选用【已规划场景菜单】的 `scene_id`），禁止留空 `""`；
-    - `prop_ids`：必须填入本镜出现、使用或提及的关键道具ID列表（精确选用【已规划道具菜单】的 `prop_id`，如 `["二手显示器", "机械键盘"]`）；
+    - `scene_id`（与 `scene_variant_id`）：必须填入本镜所在场景ID（精确选用【已规划场景菜单】或【项目已有场景库】的 `scene_id`），禁止留空 `""`；**严禁**把同场地内的微机位/局部区域（如 `早点摊内`、`早点摊炉灶前`、`门口`、`木桌前`）拆成新 `scene_id`，**严禁**拼接时间/日期词（如 `次日`、`_清晨`）；局部站位与时段变化写进 `scene_layout` / `content`；
+    - `prop_ids`：必须填入本镜出现、使用或提及的关键道具ID列表（精确选用【已规划道具菜单】或【项目已有道具库】的 `prop_id`，如 `["二手显示器", "机械键盘"]`）；同一物品全集仅用唯一标准名，**严禁**同时拆出泛化词或同义别名（如同时出现 `塑料袋` 与 `红色塑料袋`、或 `多孔铸铁圆盘` 与 `九孔铸铁煎盘`）；
   - 每个大段填写：`story_beat`（本段从起势到落点的完整故事闭环）、`entry_state`（第0秒起始状态）、`exit_state`（末镜结束瞬间的必达站位/持物/视线落点，供下一段第0秒衔接）、`scene_layout`（多人同场/走位/正反打时写3～5句地标、锚位与机位工作侧）。
   - 每个分镜填写：`content`（景别机位运镜+具体动作交互与可见变化+完整原话+必要拟音）、`spoken_text`（逐字原句）、`sfx_cue`（关键物理拟音）、`transition_note`（切出余势与接续点）。"""
     if content_harmonize:
@@ -808,6 +808,59 @@ def _match_identity_id(
     return clean
 
 
+_S9_TRAIL_TIME_RE = re.compile(
+    r"(?:\s+|[_·・,，、]\s*)(?:次日|翌日|次晨|当晚|当夜|次夜|次午|当天|次年|随后|稍后|"
+    r"白天|夜晚|清晨|上午|正午|午后|下午|傍晚|黄昏|凌晨|深夜|"
+    r"daytime|nighttime|day|night|morning|afternoon|evening|dawn|dusk)$",
+    re.IGNORECASE,
+)
+_S9_PAREN_TIME_OR_IO_RE = re.compile(
+    r"\s*[（(](?:次日|翌日|次晨|当晚|当夜|日|夜|晨|晚|"
+    r"白天|夜晚|清晨|上午|正午|午后|下午|傍晚|黄昏|凌晨|深夜|内|外|室内|室外|DAY|NIGHT)[）)]$",
+    re.IGNORECASE,
+)
+_S9_MICRO_ZONE_SUFFIX_RE = re.compile(
+    r"(?:"
+    r"(?:门口|门前|门外|门后|门边|窗边|窗前|墙角|角落|一角|"
+    r"台前|柜台前|收银台前|桌前|木桌前|灶前|炉灶前|灶台前|摊前|摊位前|摊内|摊旁|摊后|"
+    r"台阶|石阶|石阶路|楼道口|走廊尽头|拐角)"
+    r"|[内外旁前后侧边口处上中下里]"
+    r")$"
+)
+
+
+def _strip_s9_scene_time_suffix(raw_scene: str) -> str:
+    text = " ".join(str(raw_scene or "").replace("\u3000", " ").split())
+    if not text:
+        return ""
+    try:
+        from novelvideo.cognee.screenplay_normalizer import clean_scene_name_and_time
+    except Exception:
+        clean_scene_name_and_time = None
+
+    for _ in range(3):
+        prev = text
+        text = _S9_PAREN_TIME_OR_IO_RE.sub("", text).strip(" _·・,，、")
+        text = _S9_TRAIL_TIME_RE.sub("", text).strip(" _·・,，、")
+        if clean_scene_name_and_time is not None:
+            cleaned, _tod = clean_scene_name_and_time(text)
+            if cleaned and cleaned != text:
+                text = cleaned.strip(" _·・,，、")
+        if text == prev:
+            break
+    return text or " ".join(str(raw_scene or "").split())
+
+
+def _strip_s9_micro_zone_suffix(raw_scene: str) -> str:
+    text = str(raw_scene or "").strip()
+    while text:
+        next_text = _S9_MICRO_ZONE_SUFFIX_RE.sub("", text).strip(" _·・,，、")
+        if not next_text or next_text == text or len(next_text) < 2:
+            break
+        text = next_text
+    return text
+
+
 def _match_scene_id(
     raw_scene: str,
     episode: Any,
@@ -816,44 +869,131 @@ def _match_scene_id(
     clean, _ = _normalize_scene_id_variant(str(raw_scene or "").strip(), "")
     if not clean:
         return "", ""
+
     scene_menu = list(getattr(episode, "scene_menu", []) or []) if episode else []
+    menu_entries: list[tuple[str, str, str]] = []
     for item in scene_menu:
-        sid, vid = _normalize_scene_id_variant(
-            str(getattr(item, "scene_id", "") or "").strip(),
-            str(getattr(item, "variant_id", "") or "").strip(),
+        raw_sid = (
+            item.get("scene_id", "") if isinstance(item, dict) else getattr(item, "scene_id", "")
         )
-        if sid == clean or (vid and f"{sid}_{vid}" == clean):
-            return sid, vid
-    # Prefer the episode's active derived variant of the same base scene (e.g.
-    # "艾莉森公寓客厅" -> "艾莉森公寓客厅_狼藉版") over the un-planned clean base scene.
-    for item in scene_menu:
-        sid, vid = _normalize_scene_id_variant(
-            str(getattr(item, "scene_id", "") or "").strip(),
-            str(getattr(item, "variant_id", "") or "").strip(),
+        raw_vid = (
+            item.get("variant_id", "") if isinstance(item, dict) else getattr(item, "variant_id", "")
         )
-        if sid and sid.startswith(f"{clean}_"):
-            return sid, vid
+        raw_base = (
+            item.get("base_scene_id", "")
+            if isinstance(item, dict)
+            else getattr(item, "base_scene_id", "")
+        )
+        sid, vid = _normalize_scene_id_variant(str(raw_sid or "").strip(), str(raw_vid or "").strip())
+        if not sid:
+            continue
+        base_sid = str(raw_base or "").strip() or sid.split("_", 1)[0]
+        menu_entries.append((sid, vid, base_sid))
+
+    scene_records: list[tuple[str, str, list[str]]] = []
     for sc in scenes or []:
-        sc_name = str(getattr(sc, "name", "") or "").strip()
-        if sc_name and sc_name == clean:
-            return sc_name, ""
-    for item in scene_menu:
-        sid, vid = _normalize_scene_id_variant(
-            str(getattr(item, "scene_id", "") or "").strip(),
-            str(getattr(item, "variant_id", "") or "").strip(),
-        )
-        if sid and (clean in sid or sid in clean):
-            return sid, vid
-    base_clean = clean.split("_", 1)[0]
-    if base_clean and len(base_clean) >= 2:
-        for item in scene_menu:
-            sid, vid = _normalize_scene_id_variant(
-                str(getattr(item, "scene_id", "") or "").strip(),
-                str(getattr(item, "variant_id", "") or "").strip(),
-            )
-            if sid and (sid == base_clean or sid.startswith(f"{base_clean}_")):
+        sc_name = str(
+            sc.get("name", "") if isinstance(sc, dict) else getattr(sc, "name", "")
+        ).strip()
+        if not sc_name:
+            continue
+        sc_base = str(
+            sc.get("base_scene_id", "")
+            if isinstance(sc, dict)
+            else getattr(sc, "base_scene_id", "")
+        ).strip() or sc_name.split("_", 1)[0]
+        raw_aliases = (
+            sc.get("aliases", []) if isinstance(sc, dict) else getattr(sc, "aliases", [])
+        ) or []
+        sc_aliases = [str(a or "").strip() for a in raw_aliases if str(a or "").strip()]
+        scene_records.append((sc_name, sc_base, sc_aliases))
+
+    def _resolve_for_base(cand_name: str, cand_vid: str = "") -> tuple[str, str]:
+        if not cand_vid:
+            for sid, vid, base_sid in menu_entries:
+                if sid.startswith(f"{cand_name}_") or base_sid == cand_name:
+                    return sid, vid
+        return cand_name, cand_vid
+
+    def _exact_or_variant(probe: str) -> tuple[str, str] | None:
+        if not probe:
+            return None
+        for sid, vid, _base in menu_entries:
+            if sid == probe or (vid and f"{sid}_{vid}" == probe):
                 return sid, vid
-    return clean, ""
+        # Prefer the episode's active derived variant of the same base scene (e.g.
+        # "艾莉森公寓客厅" -> "艾莉森公寓客厅_狼藉版") over the un-planned clean base scene.
+        for sid, vid, base_sid in menu_entries:
+            if sid.startswith(f"{probe}_") or base_sid == probe:
+                return sid, vid
+        for sc_name, _sc_base, sc_aliases in scene_records:
+            if sc_name == probe or probe in sc_aliases:
+                return _resolve_for_base(sc_name)
+        return None
+
+    direct = _exact_or_variant(clean)
+    if direct is not None:
+        return direct
+
+    stripped = _strip_s9_scene_time_suffix(clean)
+    if stripped and stripped != clean:
+        stripped_hit = _exact_or_variant(stripped)
+        if stripped_hit is not None:
+            return stripped_hit
+
+    probe = stripped or clean
+    base_probe = probe.split("_", 1)[0]
+    if base_probe and len(base_probe) >= 2 and base_probe != probe:
+        base_hit = _exact_or_variant(base_probe)
+        if base_hit is not None:
+            return base_hit
+
+    menu_sub_matches = [
+        (sid, vid, base_sid)
+        for sid, vid, base_sid in menu_entries
+        if sid and len(probe) >= 2 and len(sid) >= 2 and (probe in sid or sid in probe)
+    ]
+    if menu_sub_matches:
+        menu_sub_matches.sort(key=lambda item: (-len(item[0]), len(item[1])))
+        return menu_sub_matches[0][0], menu_sub_matches[0][1]
+
+    if len(probe) >= 3:
+        scene_sub_matches: list[tuple[int, str, str]] = []
+        for sc_name, sc_base, sc_aliases in scene_records:
+            tokens = [sc_name, *sc_aliases]
+            for tok in tokens:
+                if len(tok) >= 3 and (probe in tok or tok in probe):
+                    scene_sub_matches.append((len(tok), sc_name, sc_base))
+                    break
+        if scene_sub_matches:
+            distinct_bases = {m[2] for m in scene_sub_matches}
+            if len(distinct_bases) == 1:
+                scene_sub_matches.sort(key=lambda item: -item[0])
+                return _resolve_for_base(scene_sub_matches[0][1])
+
+    stem = _strip_s9_micro_zone_suffix(probe)
+    if stem and stem != probe and len(stem) >= 2:
+        stem_menu_matches = [
+            (sid, vid, base_sid)
+            for sid, vid, base_sid in menu_entries
+            if stem in sid or stem == base_sid or sid in stem
+        ]
+        if stem_menu_matches and len({m[2] for m in stem_menu_matches}) == 1:
+            stem_menu_matches.sort(key=lambda item: (-len(item[0]), len(item[1])))
+            return stem_menu_matches[0][0], stem_menu_matches[0][1]
+
+        stem_scene_matches = [
+            (sc_name, sc_base)
+            for sc_name, sc_base, sc_aliases in scene_records
+            if any(
+                tok and (stem in tok or tok in stem)
+                for tok in (sc_name, *sc_aliases)
+            )
+        ]
+        if stem_scene_matches and len({m[1] for m in stem_scene_matches}) == 1:
+            return _resolve_for_base(stem_scene_matches[0][0])
+
+    return probe, ""
 
 
 def _match_prop_id(
@@ -861,26 +1001,57 @@ def _match_prop_id(
     episode: Any,
     props: list[Any] | None = None,
 ) -> str:
-    clean = str(raw_prop or "").strip()
+    clean = " ".join(str(raw_prop or "").replace("\u3000", " ").split())
     if not clean:
         return ""
+    clean_lower = clean.lower()
+
     prop_menu = list(getattr(episode, "prop_menu", []) or []) if episode else []
+    menu_entries: list[tuple[str, list[str]]] = []
     for item in prop_menu:
-        pid = str(getattr(item, "prop_id", "") or getattr(item, "name", "") or "").strip()
-        if pid == clean:
-            return pid
+        pid = str(
+            (item.get("prop_id") or item.get("name"))
+            if isinstance(item, dict)
+            else (getattr(item, "prop_id", "") or getattr(item, "name", ""))
+        ).strip()
+        if not pid:
+            continue
+        raw_aliases = (
+            item.get("aliases", []) if isinstance(item, dict) else getattr(item, "aliases", [])
+        ) or []
+        aliases = [str(a or "").strip() for a in raw_aliases if str(a or "").strip()]
+        menu_entries.append((pid, aliases))
+
+    global_entries: list[tuple[str, list[str]]] = []
     for p in props or []:
-        pid = str(getattr(p, "name", "") or "").strip()
-        if pid == clean:
-            return pid
-    for item in prop_menu:
-        pid = str(getattr(item, "prop_id", "") or getattr(item, "name", "") or "").strip()
-        if pid and (clean in pid or pid in clean):
-            return pid
-    for p in props or []:
-        pid = str(getattr(p, "name", "") or "").strip()
-        if pid and (clean in pid or pid in clean):
-            return pid
+        pid = str(p.get("name", "") if isinstance(p, dict) else getattr(p, "name", "")).strip()
+        if not pid:
+            continue
+        raw_aliases = (
+            p.get("aliases", []) if isinstance(p, dict) else getattr(p, "aliases", [])
+        ) or []
+        aliases = [str(a or "").strip() for a in raw_aliases if str(a or "").strip()]
+        global_entries.append((pid, aliases))
+
+    for entries in (menu_entries, global_entries):
+        for pid, aliases in entries:
+            if pid == clean or clean in aliases:
+                return pid
+        for pid, aliases in entries:
+            if pid.lower() == clean_lower or any(a.lower() == clean_lower for a in aliases):
+                return pid
+
+    for entries in (menu_entries, global_entries):
+        sub_hits: list[tuple[int, str]] = []
+        for pid, aliases in entries:
+            for tok in (pid, *aliases):
+                if tok and len(tok) >= 2 and (clean in tok or tok in clean):
+                    sub_hits.append((len(tok), pid))
+                    break
+        if sub_hits:
+            sub_hits.sort(key=lambda item: -item[0])
+            return sub_hits[0][1]
+
     return clean
 
 
@@ -1069,34 +1240,80 @@ def _infer_props_from_text(
     episode: Any,
     manifest_props: list[str],
     props: list[Any] | None = None,
+    *,
+    existing_props: list[str] | tuple[str, ...] | None = None,
 ) -> list[str]:
     """Recover prop_ids mentioned in visual shot or segment prose from episode & project props."""
 
     haystack = str(text or "").strip()
     if not haystack:
         return []
-    found: list[str] = []
     prop_menu = list(getattr(episode, "prop_menu", []) or []) if episode else []
+    candidates: list[tuple[str, str, int]] = []
+    planned_ids: set[str] = set()
+
     for item in prop_menu:
-        pid = str(getattr(item, "prop_id", "") or getattr(item, "name", "") or "").strip()
+        pid = str(
+            (item.get("prop_id") or item.get("name"))
+            if isinstance(item, dict)
+            else (getattr(item, "prop_id", "") or getattr(item, "name", ""))
+        ).strip()
         if not pid:
             continue
-        aliases = [str(a or "").strip() for a in (getattr(item, "aliases", []) or []) if str(a or "").strip()]
-        tokens = [pid, *aliases]
-        if any(tok and tok in haystack for tok in tokens) and pid not in found:
-            found.append(pid)
-    for pid in manifest_props:
-        if pid and pid in haystack and pid not in found:
-            found.append(pid)
+        planned_ids.add(pid)
+        raw_aliases = (
+            item.get("aliases", []) if isinstance(item, dict) else getattr(item, "aliases", [])
+        ) or []
+        for tok in [pid, *[str(a or "").strip() for a in raw_aliases if str(a or "").strip()]]:
+            candidates.append((tok, pid, 0))
+
     for prop_obj in props or []:
-        pid = str(getattr(prop_obj, "name", "") or "").strip()
-        if not pid or pid in found:
+        pid = str(
+            prop_obj.get("name", "") if isinstance(prop_obj, dict) else getattr(prop_obj, "name", "")
+        ).strip()
+        if not pid:
             continue
-        aliases = [str(a or "").strip() for a in (getattr(prop_obj, "aliases", []) or []) if str(a or "").strip()]
-        tokens = [pid, *aliases]
-        if any(tok and tok in haystack for tok in tokens):
-            found.append(pid)
-    return found
+        planned_ids.add(pid)
+        raw_aliases = (
+            prop_obj.get("aliases", [])
+            if isinstance(prop_obj, dict)
+            else getattr(prop_obj, "aliases", [])
+        ) or []
+        for tok in [pid, *[str(a or "").strip() for a in raw_aliases if str(a or "").strip()]]:
+            candidates.append((tok, pid, 1))
+
+    for pid in manifest_props:
+        clean_pid = str(pid or "").strip()
+        if not clean_pid:
+            continue
+        if clean_pid not in planned_ids and any(
+            clean_pid != planned and clean_pid in planned for planned in planned_ids
+        ):
+            continue
+        candidates.append((clean_pid, clean_pid, 2))
+
+    remaining = haystack
+    for bound in sorted(
+        {str(p or "").strip() for p in (existing_props or []) if str(p or "").strip()},
+        key=len,
+        reverse=True,
+    ):
+        if bound in remaining:
+            remaining = remaining.replace(bound, " " * len(bound))
+
+    matched_offsets: list[tuple[int, int, str]] = []
+    seen_existing = {str(p or "").strip() for p in (existing_props or []) if str(p or "").strip()}
+    seen_pids: set[str] = set()
+    for tok, pid, prio in sorted(candidates, key=lambda item: (-len(item[0]), item[2])):
+        if not tok or pid in seen_existing or pid in seen_pids:
+            continue
+        pos = remaining.find(tok)
+        if pos >= 0:
+            seen_pids.add(pid)
+            matched_offsets.append((pos, prio, pid))
+            remaining = remaining.replace(tok, " " * len(tok))
+    matched_offsets.sort(key=lambda item: (item[0], item[1]))
+    return [pid for _, _, pid in matched_offsets]
 
 
 def normalize_s9_storyboard_plan(
@@ -1282,7 +1499,11 @@ def normalize_s9_storyboard_plan(
                 if pid and pid not in seg_prop_ids:
                     seg_prop_ids.append(pid)
             for inferred_pid in _infer_props_from_text(
-                shot_visual_prose, episode, manifest_props, props=props
+                shot_visual_prose,
+                episode,
+                manifest_props,
+                props=props,
+                existing_props=mapped_props,
             ):
                 if inferred_pid not in mapped_props:
                     mapped_props.append(inferred_pid)
@@ -1335,7 +1556,11 @@ def normalize_s9_storyboard_plan(
                 )
         if not seg_prop_ids:
             for inferred_pid in _infer_props_from_text(
-                seg_prose, episode, manifest_props, props=props
+                seg_prose,
+                episode,
+                manifest_props,
+                props=props,
+                existing_props=seg_prop_ids,
             ):
                 if inferred_pid not in seg_prop_ids:
                     seg_prop_ids.append(inferred_pid)
@@ -3259,8 +3484,10 @@ def _build_s9_stage1_skeleton_system_prompt(
    - `scene_layout_rules`：为多人同场或跨段复用场景锁定主视方向、2～4 个固定地标及主关系轴允许机位工作侧，彻底杜绝跨段跳轴或左右镜像翻转。
    - `prop_state_chain`：列出关键/跨段随身道具在各大段的持握或摆放归属变化（如“公文包：大段1艾莉森右手拎入 -> 大段2放茶几左侧可见区 -> 大段3维持茶几左侧”）。
    - `voice_profiles`：为每个发声角色锁定稳定声线描述（用于跨段保持声线一致）。
-4. **段界交接契约**：
-   - 每个大段写清 `story_beat`、`entry_state`、`exit_state`、`opening_shot_direction`（确保与上段末镜自然推进而不雷同）、`closing_shot_direction`、`scene_layout` 及涉及的 `identity_ids` / `scene_ids` / `prop_ids`。"""
+4. **段界交接契约与资产严格绑定**：
+   - 每个大段写清 `story_beat`、`entry_state`、`exit_state`、`opening_shot_direction`（确保与上段末镜自然推进而不雷同）、`closing_shot_direction`、`scene_layout` 及涉及的 `identity_ids` / `scene_ids` / `prop_ids`。
+   - `scene_ids` **必须**精确选用【已规划场景菜单】或【项目已有场景库】里的已有 `scene_id`：**禁止**把同场地内的微机位/局部区域（如 `早点摊内`、`早点摊炉灶前`、`门口`、`木桌前`）拆成新场景 ID，**禁止**在 `scene_id` 末尾拼接时间/日期词（如 `次日`、`_清晨`）；局部机位放 `scene_layout`，时间推进放 `entry_state`/`story_beat`。
+   - `prop_ids` **必须**精确选用【已规划道具菜单】或【项目已有道具库】里的已有 `prop_id`；同一物品全集只保留一个唯一标准名，**禁止**同时拆出泛化或同义别称（如既写 `塑料袋` 又写 `红色塑料袋`、或既写 `多孔铸铁圆盘` 又写 `九孔铸铁煎盘`）。"""
     if content_harmonize:
         from novelvideo.content_harmonize import HARMONIZE_STORYBOARD_DIRECTIVE
 
@@ -3355,7 +3582,7 @@ def _build_s9_stage1_expand_task_prompt(
 【本大段原文切片与前后边界】
 {source_slice}
 
-请严格按 YD分镜skills 输出本大段的 `S9SegmentExpansionOutput` JSON（`shots` 时间轴从 `0` 连续整数秒拼接到 `planned_duration_seconds`，台词逐字保留，每镜填全 `identity_ids`、`scene_id`、`prop_ids`）。"""
+请严格按 YD分镜skills 输出本大段的 `S9SegmentExpansionOutput` JSON（`shots` 时间轴从 `0` 连续整数秒拼接到 `planned_duration_seconds`，台词逐字保留，每镜填全 `identity_ids`、`scene_id`、`prop_ids`；**严禁**把局部机位/方位拆成新 `scene_id` 或拼接“次日/_清晨”等时间后缀，**严禁**把同一道具拆出泛化或同义别名）。"""
 
 
 async def _revise_s9_segment_local(
@@ -3728,6 +3955,24 @@ async def run_s9_stage1_plan(
             on_log=on_log,
             on_progress=on_progress,
         )
+
+    normalized_skeletons: list[S9Stage1SkeletonSegment] = []
+    for sk in skeletons:
+        norm_sids: list[str] = []
+        for raw_sid in sk.scene_ids or []:
+            matched_sid, matched_vid = _match_scene_id(str(raw_sid or ""), episode, scenes=scenes)
+            resolved_sid = f"{matched_sid}_{matched_vid}" if (matched_sid and matched_vid) else matched_sid
+            if resolved_sid and resolved_sid not in norm_sids:
+                norm_sids.append(resolved_sid)
+        norm_pids: list[str] = []
+        for raw_pid in sk.prop_ids or []:
+            matched_pid = _match_prop_id(str(raw_pid or ""), episode, props=props)
+            if matched_pid and matched_pid not in norm_pids:
+                norm_pids.append(matched_pid)
+        normalized_skeletons.append(
+            sk.model_copy(update={"scene_ids": norm_sids, "prop_ids": norm_pids})
+        )
+    skeletons = normalized_skeletons
 
     concurrency = get_s9_llm_concurrency()
     total_clips = len(skeletons)
@@ -4530,6 +4775,24 @@ def _match_resolved_asset_to_slot(
                 best_fuzzy = (score, asset)
     if best_fuzzy is not None:
         return best_fuzzy[1]
+    if want_kind in {"scene", "scene_reverse"} and candidates and (slot_sid or slot.name):
+        cand_by_name: dict[str, Any] = {}
+        for asset in candidates:
+            key = str(getattr(asset, "key", "") or "").strip()
+            suffix = key.split(":", 1)[-1].strip() if ":" in key else key
+            if suffix:
+                cand_by_name[suffix] = asset
+        if cand_by_name:
+            matched_sid, matched_vid = _match_scene_id(
+                slot_sid or str(slot.name or ""),
+                None,
+                scenes=[SimpleNamespace(name=n, aliases=[]) for n in cand_by_name],
+            )
+            matched_key = f"{matched_sid}_{matched_vid}" if matched_vid else matched_sid
+            if matched_key in cand_by_name:
+                return cand_by_name[matched_key]
+            if matched_sid in cand_by_name:
+                return cand_by_name[matched_sid]
     return candidates[0] if len(candidates) == 1 and want_kind == "scene" else None
 
 
@@ -4966,8 +5229,10 @@ def compute_s9_manifest_with_live_status(
     preview_meta_raw: Any,
     *,
     output_dir: str | Path,
-    characters: list[Any],
-    episode: Any,
+    characters: list[Any] | None = None,
+    episode: Any = None,
+    scenes: list[Any] | None = None,
+    props: list[Any] | None = None,
 ) -> dict[str, Any]:
     """Hydrate S9EpisodePreviewMeta dict with live 已就绪 / 待绑定 status for each manifest item."""
 
@@ -5068,36 +5333,197 @@ def compute_s9_manifest_with_live_status(
                 if char_name:
                     ready_voices.add(char_name)
 
+    def _resolve_existing_path(raw_path: str) -> Path | None:
+        raw = str(raw_path or "").strip()
+        if not raw:
+            return None
+        candidate = Path(raw) if Path(raw).is_absolute() else project_root / raw
+        return candidate if candidate.exists() else None
+
+    def _scene_plate_exists_on_disk(
+        raw_sid: str,
+        raw_vid: str = "",
+        *,
+        reverse: bool = False,
+        extra_paths: list[str] | None = None,
+    ) -> bool:
+        path_fn = canonical_scene_reverse_master_path if reverse else canonical_scene_master_path
+        sid, vid = _normalize_scene_id_variant(str(raw_sid or "").strip(), str(raw_vid or "").strip())
+        if not sid:
+            return False
+        candidates: list[Path] = []
+        seen_names: list[str] = []
+
+        def _add_name(plate_name: str) -> None:
+            clean_name = str(plate_name or "").strip()
+            if clean_name and clean_name not in seen_names:
+                seen_names.append(clean_name)
+                candidates.append(path_fn(project_root, clean_name))
+
+        if vid:
+            _add_name(f"{sid}_{vid}")
+        _add_name(sid)
+        if "_" in sid:
+            _add_name(sid.split("_", 1)[0])
+        stripped = _strip_s9_scene_time_suffix(sid)
+        if stripped and stripped != sid:
+            if vid:
+                _add_name(f"{stripped}_{vid}")
+            _add_name(stripped)
+            if "_" in stripped:
+                _add_name(stripped.split("_", 1)[0])
+        for raw_extra in extra_paths or []:
+            if _resolve_existing_path(raw_extra) is not None:
+                return True
+        return any(p.exists() for p in candidates)
+
     for item in list(getattr(episode, "scene_menu", []) or []) if episode else []:
-        sid = str(getattr(item, "scene_id", "") or "").strip()
-        vid = str(getattr(item, "variant_id", "") or "").strip()
+        sid = str(
+            item.get("scene_id", "") if isinstance(item, dict) else getattr(item, "scene_id", "")
+        ).strip()
+        vid = str(
+            item.get("variant_id", "") if isinstance(item, dict) else getattr(item, "variant_id", "")
+        ).strip()
+        base_sid = str(
+            item.get("base_scene_id", "")
+            if isinstance(item, dict)
+            else getattr(item, "base_scene_id", "")
+        ).strip()
         if not sid:
             continue
-        scene_candidates = [canonical_scene_master_path(project_root, f"{sid}_{vid}") if vid else canonical_scene_master_path(project_root, sid)]
-        if vid:
-            scene_candidates.append(canonical_scene_master_path(project_root, sid))
-        if "_" in sid:
-            scene_candidates.append(canonical_scene_master_path(project_root, sid.split("_", 1)[0]))
-        if any(p.exists() for p in scene_candidates):
+        master_img = str(
+            item.get("master_image_path", "")
+            if isinstance(item, dict)
+            else getattr(item, "master_image_path", "")
+        ).strip()
+        extra = [master_img] if master_img else None
+        if _scene_plate_exists_on_disk(sid, vid, reverse=False, extra_paths=extra) or (
+            base_sid and _scene_plate_exists_on_disk(base_sid, "", reverse=False)
+        ):
             ready_scenes.add(sid)
-        rev_candidates = [canonical_scene_reverse_master_path(project_root, f"{sid}_{vid}") if vid else canonical_scene_reverse_master_path(project_root, sid)]
-        if vid:
-            rev_candidates.append(canonical_scene_reverse_master_path(project_root, sid))
-        if "_" in sid:
-            rev_candidates.append(canonical_scene_reverse_master_path(project_root, sid.split("_", 1)[0]))
-        if any(p.exists() for p in rev_candidates):
+            if vid:
+                ready_scenes.add(f"{sid}_{vid}")
+        if _scene_plate_exists_on_disk(sid, vid, reverse=True) or (
+            base_sid and _scene_plate_exists_on_disk(base_sid, "", reverse=True)
+        ):
             ready_reverse_scenes.add(sid)
+            if vid:
+                ready_reverse_scenes.add(f"{sid}_{vid}")
+
+    for sc in scenes or []:
+        sc_name = str(
+            sc.get("name", "") if isinstance(sc, dict) else getattr(sc, "name", "")
+        ).strip()
+        if not sc_name:
+            continue
+        sc_base = str(
+            sc.get("base_scene_id", "")
+            if isinstance(sc, dict)
+            else getattr(sc, "base_scene_id", "")
+        ).strip()
+        sc_vid = str(
+            sc.get("variant_id", "")
+            if isinstance(sc, dict)
+            else getattr(sc, "variant_id", "")
+        ).strip()
+        sc_aliases = [
+            str(a or "").strip()
+            for a in (sc.get("aliases", []) if isinstance(sc, dict) else getattr(sc, "aliases", []) or [])
+            if str(a or "").strip()
+        ]
+        sc_master = str(
+            sc.get("master_image_path", "")
+            if isinstance(sc, dict)
+            else getattr(sc, "master_image_path", "")
+        ).strip()
+        extra = [sc_master] if sc_master else None
+        if _scene_plate_exists_on_disk(sc_name, sc_vid, reverse=False, extra_paths=extra) or (
+            sc_base and _scene_plate_exists_on_disk(sc_base, "", reverse=False)
+        ):
+            ready_scenes.add(sc_name)
+            for alias in sc_aliases:
+                ready_scenes.add(alias)
+        if _scene_plate_exists_on_disk(sc_name, sc_vid, reverse=True) or (
+            sc_base and _scene_plate_exists_on_disk(sc_base, "", reverse=True)
+        ):
+            ready_reverse_scenes.add(sc_name)
+            for alias in sc_aliases:
+                ready_reverse_scenes.add(alias)
 
     for item in list(getattr(episode, "prop_menu", []) or []) if episode else []:
-        pid = str(getattr(item, "prop_id", "") or getattr(item, "name", "") or "").strip()
+        pid = str(
+            (item.get("prop_id") or item.get("name"))
+            if isinstance(item, dict)
+            else (getattr(item, "prop_id", "") or getattr(item, "name", ""))
+        ).strip()
         if not pid:
             continue
         prop_candidates = [canonical_prop_reference_path(project_root, pid)]
-        ref_img = str(getattr(item, "reference_image_path", "") or "").strip() if not isinstance(item, dict) else str(item.get("reference_image_path") or "").strip()
+        ref_img = (
+            str(item.get("reference_image_path") or "").strip()
+            if isinstance(item, dict)
+            else str(getattr(item, "reference_image_path", "") or "").strip()
+        )
         if ref_img:
             prop_candidates.append(Path(ref_img) if Path(ref_img).is_absolute() else project_root / ref_img)
         if any(p.exists() for p in prop_candidates):
             ready_props.add(pid)
+
+    for prop_obj in props or []:
+        pid = str(
+            prop_obj.get("name", "") if isinstance(prop_obj, dict) else getattr(prop_obj, "name", "")
+        ).strip()
+        if not pid:
+            continue
+        prop_aliases = [
+            str(a or "").strip()
+            for a in (
+                prop_obj.get("aliases", [])
+                if isinstance(prop_obj, dict)
+                else getattr(prop_obj, "aliases", []) or []
+            )
+            if str(a or "").strip()
+        ]
+        prop_candidates = [canonical_prop_reference_path(project_root, pid)]
+        ref_img = str(
+            prop_obj.get("reference_image_path", "")
+            if isinstance(prop_obj, dict)
+            else getattr(prop_obj, "reference_image_path", "")
+        ).strip()
+        if ref_img:
+            prop_candidates.append(Path(ref_img) if Path(ref_img).is_absolute() else project_root / ref_img)
+        if any(p.exists() for p in prop_candidates):
+            ready_props.add(pid)
+            for alias in prop_aliases:
+                ready_props.add(alias)
+
+    disk_ready_scenes_cache: dict[bool, list[Any]] = {}
+
+    def _ready_disk_scene_records(*, reverse: bool) -> list[Any]:
+        if reverse in disk_ready_scenes_cache:
+            return disk_ready_scenes_cache[reverse]
+        records: list[Any] = []
+        seen_rec_names: set[str] = set()
+        scenes_dir = project_root / "assets" / "scenes"
+        if scenes_dir.is_dir():
+            for entry in sorted(scenes_dir.iterdir(), key=lambda p: p.name):
+                if not entry.is_dir():
+                    continue
+                if _scene_plate_exists_on_disk(entry.name, "", reverse=reverse):
+                    seen_rec_names.add(entry.name)
+                    records.append(SimpleNamespace(name=entry.name, aliases=[]))
+        for sc in scenes or []:
+            sc_name = str(
+                sc.get("name", "") if isinstance(sc, dict) else getattr(sc, "name", "")
+            ).strip()
+            if not sc_name or sc_name in seen_rec_names:
+                continue
+            target_set = ready_reverse_scenes if reverse else ready_scenes
+            if sc_name in target_set:
+                seen_rec_names.add(sc_name)
+                records.append(sc)
+        disk_ready_scenes_cache[reverse] = records
+        return records
 
     manifest = []
     for raw_item in meta_dict.get("asset_manifest") or []:
@@ -5106,18 +5532,54 @@ def compute_s9_manifest_with_live_status(
         item = dict(raw_item)
         kind = str(item.get("asset_kind") or "")
         aid = str(item.get("asset_id") or "").strip()
+        vid = str(item.get("variant_id") or "").strip()
         name = str(item.get("name") or "").strip()
         is_ready = False
         if kind == "identity":
             is_ready = aid in ready_identities or any(
                 rid.startswith(f"{name}_") for rid in ready_identities if name
             )
-        elif kind == "scene":
-            is_ready = aid in ready_scenes or name in ready_scenes
-        elif kind == "scene_reverse":
-            is_ready = aid in ready_reverse_scenes or name in ready_reverse_scenes
+        elif kind in {"scene", "scene_reverse"}:
+            reverse = kind == "scene_reverse"
+            target_set = ready_reverse_scenes if reverse else ready_scenes
+            norm_aid, norm_vid = _normalize_scene_id_variant(aid or name, vid)
+            stripped_aid = _strip_s9_scene_time_suffix(norm_aid)
+            stripped_name = _strip_s9_scene_time_suffix(name)
+            is_ready = (
+                aid in target_set
+                or name in target_set
+                or (norm_aid and norm_aid in target_set)
+                or (stripped_aid and stripped_aid in target_set)
+                or (stripped_name and stripped_name in target_set)
+                or _scene_plate_exists_on_disk(aid or name, vid, reverse=reverse)
+            )
+            if not is_ready and (aid or name):
+                ready_records = _ready_disk_scene_records(reverse=reverse)
+                if ready_records:
+                    matched_sid, matched_vid = _match_scene_id(
+                        aid or name,
+                        None,
+                        scenes=ready_records,
+                    )
+                    if matched_sid and _scene_plate_exists_on_disk(
+                        matched_sid,
+                        matched_vid,
+                        reverse=reverse,
+                    ):
+                        is_ready = True
         elif kind == "prop":
-            is_ready = aid in ready_props or name in ready_props
+            clean_aid = " ".join(aid.split())
+            clean_name = " ".join(name.split())
+            is_ready = (
+                aid in ready_props
+                or name in ready_props
+                or (clean_aid and clean_aid in ready_props)
+                or (clean_name and clean_name in ready_props)
+                or any(
+                    bool(candidate) and canonical_prop_reference_path(project_root, candidate).exists()
+                    for candidate in dict.fromkeys(p for p in (aid, name, clean_aid, clean_name) if p)
+                )
+            )
         elif kind == "voice":
             is_ready = aid in ready_voices or name in ready_voices
         item["status_label"] = "已就绪" if is_ready else "待绑定"
