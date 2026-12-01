@@ -1,10 +1,8 @@
-# ReelForge CE — 源码构建（默认入口）：api、web 用本地 checkout 构建，网关用旁边的 reelforge-gateway checkout 构建，三件全部本地产出。
-#   把网关仓库 clone 到 ../reelforge-gateway
+# ReelForge CE — 源码构建（默认入口）：直接用本仓库构建 api 与 web 两个服务。
 #   cp .env.example .env && docker compose up -d --build
-# 运行定义（env / 端口 / 卷 / 健康检查）全部 extends 自 docker-compose.release.yml，这里增加 build、本地镜像名与源码运行时覆盖。
+# 运行定义（env / 端口 / 卷 / 健康检查）全部 extends 自 docker-compose.release.yml，这里增加 build 与本地镜像名。
 # 只想拉已发布镜像：docker compose -f docker-compose.release.yml up -d
-# 网关源码默认取 ../reelforge-gateway（与本仓并排的 clone，改代码直接改那里）；放在别处或想让 Docker 直接从 git 拉：
-#   .env 设 DRAMACLAW_GATEWAY_SRC=<路径> 或 DRAMACLAW_GATEWAY_SRC=<网关仓库地址>#main
+# 模型调用采用直连多渠道架构，无需额外克隆或部署本地网关。
 # 本地构建的镜像命名为 reelforge-local/*，不会覆盖本机缓存里的 reelforge/* 发布镜像。
 services:
   api:
@@ -26,14 +24,6 @@ services:
         # Build the ReelForge Hermes fork used by the default assistant.
         HERMES_REPO: "${HERMES_REPO:-https://github.com/dramaclaw/hermes-agent.git}"
         HERMES_REF: "${HERMES_REF:-brainclaw/evidence-plane}"
-  newapi:
-    extends:
-      file: docker-compose.release.yml
-      service: newapi
-    image: reelforge-local/gateway
-    build:
-      context: ${DRAMACLAW_GATEWAY_SRC:-../reelforge-gateway}
-      dockerfile: Dockerfile
   web:
     extends:
       file: docker-compose.release.yml
@@ -46,4 +36,3 @@ services:
 # extends 不带顶层 volumes，需在此重申（名字与 release 文件一致，数据卷共用）。
 volumes:
   ce-data:
-  newapi-data:

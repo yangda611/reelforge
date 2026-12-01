@@ -5,62 +5,59 @@
 
 > Deploy, configure, upgrade, and back up ReelForge CE with Docker.
 
-CE ships three containers: `api` + `newapi` (the bundled ReelForge gateway, idle until you switch to Custom or Local + Official Hybrid mode) + `web`, with **no PostgreSQL / no Redis / no Celery** (`ST_EDITION=ce`; tasks run inline within the process). Models go through the official ReelForge gateway by default.
+CE ships two containers: `api` + `web`, with **no PostgreSQL / no Redis / no Celery** (`ST_EDITION=ce`; tasks run inline within the process). Model calls use direct multi-channel routing configured in the web UI — no bundled `reelforge-gateway` / `newapi` container is deployed.
 
-Two compose files ship in the repo: `docker-compose.yml` builds all three services from source (the default entry point — `docker compose up -d --build`), and `docker-compose.release.yml` only pulls published images (`docker compose -f docker-compose.release.yml up -d`). `docker-compose.yml` extends `docker-compose.release.yml` for the shared runtime definition (env / ports / volumes / healthchecks), adding local builds, local image names and source-runtime overrides.
+Two compose files ship in the repo: `docker-compose.yml` builds `api` and `web` from source (the default entry point — `docker compose up -d --build`), and `docker-compose.release.yml` only pulls published images (`docker compose -f docker-compose.release.yml up -d`). `docker-compose.yml` extends `docker-compose.release.yml` for the shared runtime definition (env / ports / volumes / healthchecks), adding local builds and local image names.
 
 ## 1. Prerequisites
 
 - Docker + `docker compose`.
 - Docker Compose ≥ 2.24 (`docker compose version`).
-- Resources: ≥ 2 vCPU / 4GB recommended (excluding model inference, which runs through an external gateway).
-- An API key for your own relay (no relay is configured by default), or your own OpenAI-compatible gateway.
+- Resources: ≥ 2 vCPU / 4GB recommended (excluding model inference, which runs on your external relay or provider).
+- One or more API keys for your relay or model providers (configured in the web UI).
 
 ## 2. Get the compose file and configuration
 
 ```bash
 git clone https://github.com/yangda611/reelforge.git
-# place the bundled gateway checkout at ../reelforge-gateway (only for the source build; image mode does not need it)
 cd reelforge
 cp .env.example .env
 ```
 
-Choose one of the two files; configure the release versions in `.env` as shown below:
+Choose one of the two files; configure the release version in `.env` if using image mode:
 
 | File | Mode | Command |
 |---|---|---|
-| `docker-compose.yml` | Source build (default) — builds `api` and `web` from this checkout and the bundled gateway from `../reelforge-gateway` (override with `DRAMACLAW_GATEWAY_SRC`, a path or a git URL) | `docker compose up -d --build` |
+| `docker-compose.yml` | Source build (default) — builds `api` and `web` from this checkout | `docker compose up -d --build` |
 | `docker-compose.release.yml` | Image only — pulls published images, never builds | `docker compose -f docker-compose.release.yml up -d` |
 
 Key points shared by both (defined once in `docker-compose.release.yml`, reused by `docker-compose.yml` via `extends`):
 
 | Item | Value | Notes |
 |---|---|---|
-| Services | `api` + `newapi` + `web` | No PG/Redis; `newapi` is the bundled gateway |
+| Services | `api` + `web` | No PG/Redis and no bundled gateway container |
 | Images (release) | `${DRAMACLAW_IMAGE_PREFIX:-reelforge}/...` | Pulled from Docker Hub; set `DRAMACLAW_IMAGE_PREFIX` in `.env` to use the ACR mirror (pinned tags only) |
-| Versions (release) | `DRAMACLAW_VERSION` (api/web), `DRAMACLAW_GATEWAY_VERSION` | For this release, explicitly set `2.1.1` / `v1.0.0-rc.24-dramaclaw.3` in `.env` |
+| Version (release) | `DRAMACLAW_VERSION` (api/web) | For this release, explicitly set `2.1.1` in `.env` |
 | Agent backend | `DRAMACLAW_CHAT_BACKEND` | Both source and release Compose default to `hermes` |
-| Port | `8780:8780` | REST API |
-| Gateway admin port | `${ST_NEWAPI_BIND:-127.0.0.1}:${ST_NEWAPI_PORT:-3000}:3000` | Bound to `127.0.0.1` by default; set `ST_NEWAPI_BIND=0.0.0.0` in `.env` to widen it |
+| Ports | `8780:8780` (API), `8080:80` (Web) | Override host ports via `ST_API_PORT` / `ST_WEB_PORT` |
 | Enforced environment | `ST_EDITION=ce`, control-plane/Redis/Celery cleared | CE mode cannot be downgraded |
 | Data volume | `ce-data:/data` (output at `/data/output`) | Persists project databases, settings, and generated media |
 
 ## 3. Configure `.env`
 
-> ⚠️ **Secret-type defaults (such as `PROMPT_EXPORT_PASSWORD=change_me`) must be changed.** For the model gateway, see [Model Configuration](#model-configuration).
+> ⚠️ **Secret-type defaults (such as `PROMPT_EXPORT_PASSWORD=change_me`) must be changed.** For model channels, see [Model Configuration](#model-configuration).
 
-Groups (each item is commented inline in `.env.example`): local NewAPI provisioner, reference-media OSS relay (OSS_RELAY_*), Cognee knowledge graph, text/image/video/audio models, image and video base parameters, UI, and output directories. Channel selection, gateway address, and token are saved from the web UI to `settings.db`.
+Groups (each item is commented inline in `.env.example`): image build options, reference-media OSS relay (OSS_RELAY_*), Cognee knowledge graph, text/image/video/audio models, image and video base parameters, UI, and output directories. Model channels, endpoints, API keys, and custom model IDs are saved from the web UI to `settings.db`.
 
 ### Release versions and Agent backend
 
-For the **v2.1.1 published images**, add or update these entries in `.env`:
+For the **v2.1.1 published images**, add or update this entry in `.env`:
 
 ```dotenv
 DRAMACLAW_VERSION=2.1.1
-DRAMACLAW_GATEWAY_VERSION=v1.0.0-rc.24-dramaclaw.3
 ```
 
-These are also the current release Compose defaults. Explicit pins make the selected
+This is also the current release Compose default. Explicit pins make the selected
 version clear. Check the resolved images without starting anything:
 
 ```bash
@@ -132,41 +129,24 @@ docker run --rm -v reelforge_ce-data:/data -v "$PWD":/backup alpine \
 
 Then bring the stack up as usual (`docker compose up -d`). The volume backup already includes generated media; back up `.env` separately.
 
-- The `newapi-data` volume holds the bundled gateway's SQLite database (upstream channels, keys, tokens) and is not regenerable — back it up the same way:
-
-```bash
-docker run --rm -v reelforge_newapi-data:/data -v "$PWD":/backup alpine \
-  tar czf /backup/newapi-data.tgz -C /data .
-```
-
-Restore it the same way, into the target volume:
-
-```bash
-docker run --rm -v reelforge_newapi-data:/data -v "$PWD":/backup alpine \
-  tar xzf /backup/newapi-data.tgz -C /data
-```
-
 ## 6. Upgrades
 
-Source build (both checkouts):
+Source build:
 
 ```bash
-git -C ../reelforge-gateway pull   # first time after upgrading from an older checkout: place the gateway checkout at ../reelforge-gateway
 git pull
 docker compose up -d --build
 ```
 
-`docker compose up -d --build` also rebuilds the bundled gateway from `../reelforge-gateway` (Go + bun, several minutes); `git pull` there too when you want a newer gateway. When only ReelForge code changed, rebuild just the two local services: `docker compose up -d --build api web`; when only the gateway changed, `docker compose up -d --build newapi`.
-
 Image mode:
 
 ```bash
-# edit .env: DRAMACLAW_VERSION=2.1.1 (and DRAMACLAW_GATEWAY_VERSION if the release notes say so)
+# edit .env: DRAMACLAW_VERSION=2.1.1
 docker compose -f docker-compose.release.yml pull
 docker compose -f docker-compose.release.yml up -d
 ```
 
-Your `.env` is never touched by the upgrade. The `ce-data` and `newapi-data` volumes are reused.
+Your `.env` is never touched by the upgrade. The `ce-data` volume is reused.
 
 Release preparation updates the API/Web defaults in `docker-compose.release.yml`
 together with the application version before merging to main and creating the tag.
@@ -193,24 +173,21 @@ The script copies only missing files, never overwrites or deletes the source, an
 
 ### Upgrading from a previous checkout
 
-`docker-compose.selfhosted.yml` and `docker-compose.selfhosted.release.yml` have been removed. Use the two files above instead — service names and the `ce-data` / `newapi-data` volumes are unchanged, so existing data carries over as-is.
+The bundled `reelforge-gateway` / `newapi` container has been removed in favor of direct multi-channel routing (`api` + `web` only). The `ce-data` volume is unchanged, so existing project data carries over as-is.
 
 | Before | Now |
 |---|---|
-| `docker compose up -d --build` (official gateway, source build) | Same command, **after** placing the gateway checkout at `../reelforge-gateway` (or setting `DRAMACLAW_GATEWAY_SRC` in `.env` to your clone's path if it lives elsewhere); it now also builds the bundled gateway (host-only by default, idle until used). Without the checkout the build stops with `unable to prepare context: path ".../reelforge-gateway" not found` |
-| `docker compose -f docker-compose.release.yml up -d` | Same command; the gateway image is now `reelforge/reelforge-gateway` |
-| `docker compose -f docker-compose.selfhosted.yml up -d --build` | Clone the gateway as above, then `docker compose up -d --build`; the `newapi-data` volume is reused — back it up first (rc.21 → rc.24 only adds tables) |
-| `docker compose -f docker-compose.selfhosted.release.yml up -d` | Use `docker compose -f docker-compose.release.yml up -d` instead; same as above |
-| `.env`'s `NEWAPI_BASE_URL` / `NEWAPI_API_KEY` / `ST_*_PORT` / `INSTALL_WORLD` / `NEWAPI_PROVISIONER_ENABLED` | Unchanged, still effective |
+| `docker compose up -d --build` (required a sibling `../reelforge-gateway` checkout) | Run `docker compose up -d --build` directly from this repo; no gateway checkout needed |
+| `docker compose -f docker-compose.release.yml up -d` | Same command; pulls and starts `api` and `web` only |
+| `.env`'s `NEWAPI_BASE_URL` / `ST_*_PORT` / `INSTALL_WORLD` | Unchanged, still effective |
 
 ## 7. Troubleshooting
 
 | Symptom | What to check |
 |---|---|
-| Container won't start | `docker compose logs api`; usually the `.env` gateway address/key was not changed or is unreachable |
-| Port 8780 already in use | Change the left-hand value of `ports` in compose, e.g. `8888:8780` |
-| Port 3000 already in use (bundled gateway fails to start) | Set `ST_NEWAPI_PORT=<free port>` in `.env` and start the stack again. Note the gateway port is bound to `127.0.0.1` by default; `api` no longer waits on the gateway's health, so this does not block `api`. |
-| Model call errors | Confirm the gateway is reachable and that the `*_MODEL` names exist in the gateway backend |
+| Container won't start | `docker compose logs api`; check `.env` or port conflicts |
+| Port 8780 / 8080 already in use | Override `ST_API_PORT` / `ST_WEB_PORT` in `.env` and restart |
+| Model call errors | Confirm your channel Base URL, API key, and model IDs in Settings → Model Configuration |
 
 ## Related
 

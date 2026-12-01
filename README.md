@@ -202,7 +202,7 @@ docker compose -f docker-compose.release.yml up -d
 
 Open <http://localhost:8080>, go to **Settings → Models & Channels**, and paste your DC key (get one at <https://relayclaw.cdnfg.com>) — or switch to **Custom** to use your own providers. That's it.
 
-The release Compose file runs the published **v2.1.1** multi-arch images (`DRAMACLAW_VERSION=2.1.1`, `DRAMACLAW_GATEWAY_VERSION=v1.0.0-rc.24-dramaclaw.3`). Mainland China users can switch to the ACR mirror with `DRAMACLAW_IMAGE_PREFIX`.
+The release Compose file runs the published **v2.1.1** multi-arch images (`DRAMACLAW_VERSION=2.1.1`). Mainland China users can switch to the ACR mirror with `DRAMACLAW_IMAGE_PREFIX`.
 
 <details>
 <summary><b>Other ways to run it</b></summary>
@@ -212,12 +212,12 @@ The release Compose file runs the published **v2.1.1** multi-arch images (`DRAMA
 | Method | When to use | Command | Guide |
 |---|---|---|---|
 | **Published images** | Try or self-host a release | `docker compose -f docker-compose.release.yml up -d` | [Quick Start](docs/en/getting-started/quickstart.md) |
-| **Source Docker** | Run your own modified code | place a gateway checkout next to this repo, then `docker compose up -d --build` | [Self-hosting](docs/en/guides/self-hosting.md) |
+| **Source Docker** | Run your own modified code | `docker compose up -d --build` | [Self-hosting](docs/en/guides/self-hosting.md) |
 | **Local dev** | Hack on ReelForge with hot reload | `scripts/start-ce.sh` (API `:8780` + UI `:5173`; needs Python 3.11–3.12, `uv`, Node/pnpm, `ffmpeg`) | [Installation](docs/en/getting-started/installation.md) |
 
 `scripts/start-ce.sh` prepares a separate Hermes environment by default. Windows users should use Docker. Set `DRAMACLAW_CHAT_BACKEND=codex` only to run the patched Codex backend instead.
 
-Upgrading from an older checkout, pinning versions, exposing the bundled gateway, or using your own Codex binary: see the [Self-hosting guide](docs/en/guides/self-hosting.md) and [Troubleshooting](docs/en/guides/troubleshooting.md).
+Upgrading from an older checkout, pinning versions, or using your own Codex binary: see the [Self-hosting guide](docs/en/guides/self-hosting.md) and [Troubleshooting](docs/en/guides/troubleshooting.md).
 
 </details>
 
@@ -228,10 +228,10 @@ Upgrading from an older checkout, pinning versions, exposing the bundled gateway
 
 | Item | Requirement |
 |---|---|
-| **CPU / RAM** | ≥ 2 vCPU / 4 GB (model inference runs on the gateway, not locally) |
+| **CPU / RAM** | ≥ 2 vCPU / 4 GB (model inference runs on your configured provider/relay, not locally) |
 | **GPU** | Not required. Only the optional `world` extra (voxel / panorama-to-3D) needs CUDA |
 | **OS** | macOS (Apple Silicon / Intel), Windows (Docker Desktop + WSL2), Linux |
-| **Ports** | `8080` web UI · `8780` REST API · `3000` bundled gateway admin (localhost only by default) |
+| **Ports** | `8080` web UI · `8780` REST API |
 | **Datastores** | None — no Postgres, Redis, Celery or Ray. SQLite + files on the `ce-data` volume |
 | **Network** | Outbound access to `relayclaw.cdnfg.com` and/or the providers you configure |
 

@@ -202,7 +202,7 @@ docker compose -f docker-compose.release.yml up -d
 
 打开 <http://localhost:8080>，进入**设置 → 模型与渠道**，粘贴 DC key（到 <https://relayclaw.cdnfg.com> 获取）—— 或切到**自定义**接入你自己的供应商。就这样。
 
-Release Compose 文件运行已发布的 **v2.1.1** 多架构镜像（`DRAMACLAW_VERSION=2.1.1`、`DRAMACLAW_GATEWAY_VERSION=v1.0.0-rc.24-dramaclaw.3`）。中国大陆用户可通过 `DRAMACLAW_IMAGE_PREFIX` 切换到阿里云 ACR 镜像。
+Release Compose 文件运行已发布的 **v2.1.1** 多架构镜像（`DRAMACLAW_VERSION=2.1.1`）。中国大陆用户可通过 `DRAMACLAW_IMAGE_PREFIX` 切换到阿里云 ACR 镜像。
 
 <details>
 <summary><b>其他运行方式</b></summary>
@@ -212,12 +212,12 @@ Release Compose 文件运行已发布的 **v2.1.1** 多架构镜像（`DRAMACLAW
 | 方式 | 适用场景 | 命令 | 指南 |
 |---|---|---|---|
 | **发布镜像** | 试用或自托管某个发布版本 | `docker compose -f docker-compose.release.yml up -d` | [快速开始](../docs/zh/getting-started/quickstart.md) |
-| **源码 Docker** | 运行自己修改过的代码 | 把网关 checkout 放在本仓库旁边，然后 `docker compose up -d --build` | [自托管](../docs/zh/guides/self-hosting.md) |
+| **源码 Docker** | 运行自己修改过的代码 | `docker compose up -d --build` | [自托管](../docs/zh/guides/self-hosting.md) |
 | **本地开发** | 热重载开发 ReelForge | `scripts/start-ce.sh`（API `:8780` + 界面 `:5173`；需要 Python 3.11–3.12、`uv`、Node/pnpm、`ffmpeg`） | [安装](../docs/zh/getting-started/installation.md) |
 
 `scripts/start-ce.sh` 会为 macOS 或 Linux 下载打过补丁的 Codex **0.164.0** Agent 运行时，校验固定的 SHA256 后缓存到 `runtime/codex/bin/`。如需使用自己打过补丁的版本，在 `.env` 中设置 `CODEX_BIN`；Windows 用户请使用 WSL2 或 Docker。
 
-从旧版 checkout 升级、固定版本、对外开放内置网关、使用自己的 Codex 二进制：见[自托管手册](../docs/zh/guides/self-hosting.md)和[故障排查](../docs/zh/guides/troubleshooting.md)。
+从旧版 checkout 升级、固定版本、使用自己的 Codex 二进制：见[自托管手册](../docs/zh/guides/self-hosting.md)和[故障排查](../docs/zh/guides/troubleshooting.md)。
 
 </details>
 
@@ -228,10 +228,10 @@ Release Compose 文件运行已发布的 **v2.1.1** 多架构镜像（`DRAMACLAW
 
 | 项目 | 要求 |
 |---|---|
-| **CPU / 内存** | ≥ 2 vCPU / 4 GB（模型推理在网关侧，不在本机） |
+| **CPU / 内存** | ≥ 2 vCPU / 4 GB（模型推理在你配置的中转站/供应商侧，不在本机） |
 | **GPU** | 不需要。仅可选的 `world` extra（体素 / 全景转 3D）需要 CUDA |
 | **操作系统** | macOS（Apple Silicon / Intel）、Windows（Docker Desktop + WSL2）、Linux |
-| **端口** | `8080` Web 界面 · `8780` REST API · `3000` 内置网关管理后台（默认仅本机） |
+| **端口** | `8080` Web 界面 · `8780` REST API |
 | **数据存储** | 无需 Postgres、Redis、Celery 或 Ray。SQLite + 文件，存于 `ce-data` 卷 |
 | **网络** | 需能访问 `relayclaw.cdnfg.com` 和/或你配置的模型供应商 |
 

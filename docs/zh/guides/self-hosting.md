@@ -5,22 +5,21 @@
 
 > 用 Docker 部署、配置、升级、备份 ReelForge CE。
 
-CE 三个容器：`api` + `newapi`（内置 ReelForge 网关，切到自定义/本地 + 官方混合模式前闲置）+ `web`，**无 PostgreSQL / 无 Redis / 无 Celery**（`ST_EDITION=ce`，任务在进程内 inline 执行）。模型默认走 ReelForge 官方网关。
+CE 两个容器：`api` + `web`，**无 PostgreSQL / 无 Redis / 无 Celery**（`ST_EDITION=ce`，任务在进程内 inline 执行）。模型采用直连多渠道架构，不再部署内置 `reelforge-gateway` / `newapi` 容器。
 
-仓库里有两份 compose 文件：`docker-compose.yml` 源码构建三个服务（默认入口 —— `docker compose up -d --build`），`docker-compose.release.yml` 只拉已发布镜像（`docker compose -f docker-compose.release.yml up -d`）。`docker-compose.yml` 通过 `extends` 复用 `docker-compose.release.yml` 里的运行定义（env / 端口 / 卷 / 健康检查），并添加本地构建、本地镜像名和源码运行时覆盖配置。
+仓库里有两份 compose 文件：`docker-compose.yml` 从本仓库源码构建 `api` 和 `web`（默认入口 —— `docker compose up -d --build`），`docker-compose.release.yml` 只拉已发布镜像（`docker compose -f docker-compose.release.yml up -d`）。`docker-compose.yml` 通过 `extends` 复用 `docker-compose.release.yml` 里的运行定义（env / 端口 / 卷 / 健康检查），并添加本地构建与本地镜像名。
 
 ## 1. 前置
 
 - Docker + `docker compose`。
 - Docker Compose ≥ 2.24（`docker compose version` 确认）。
-- 资源：建议 ≥ 2 vCPU / 4GB（不含模型推理，推理走外部网关）。
-- 一个自备中继的 API key（默认不配置任何中继），或自己的 OpenAI 兼容网关。
+- 资源：建议 ≥ 2 vCPU / 4GB（不含模型推理，推理走外部中转站或模型供应商）。
+- 一个或多个中转站 / 模型供应商 API key（在网页设置里配置）。
 
 ## 2. 拿到 compose 与配置
 
 ```bash
 git clone https://github.com/yangda611/reelforge.git
-# 内置网关 checkout 放在 ../reelforge-gateway（只有源码构建需要；镜像模式不用）
 cd reelforge
 cp .env.example .env
 ```
@@ -29,27 +28,26 @@ cp .env.example .env
 
 | 文件 | 模式 | 命令 |
 |---|---|---|
-| `docker-compose.yml` | 源码构建（默认）—— `api`、`web` 用本仓 checkout，内置网关用 `../reelforge-gateway`（`DRAMACLAW_GATEWAY_SRC` 可改成别的路径或 git 地址） | `docker compose up -d --build` |
+| `docker-compose.yml` | 源码构建（默认）—— 用本仓 checkout 构建 `api` 与 `web` | `docker compose up -d --build` |
 | `docker-compose.release.yml` | 只拉镜像，不构建 | `docker compose -f docker-compose.release.yml up -d` |
 
 两者共享的关键点（定义在 `docker-compose.release.yml` 里，`docker-compose.yml` 通过 `extends` 复用）：
 
 | 项 | 值 | 说明 |
 |---|---|---|
-| 服务 | `api` + `newapi` + `web` | 无 PG/Redis；`newapi` 是内置网关 |
+| 服务 | `api` + `web` | 无 PG/Redis，无需内置网关容器 |
 | 镜像（release） | `${DRAMACLAW_IMAGE_PREFIX:-reelforge}/...` | 默认拉 Docker Hub；`.env` 设 `DRAMACLAW_IMAGE_PREFIX` 切到 ACR 镜像（只有钉 tag） |
-| 版本（release） | `DRAMACLAW_VERSION`（api/web）、`DRAMACLAW_GATEWAY_VERSION` | 当前版本请在 `.env` 中显式指定 `2.1.1` / `v1.0.0-rc.24-dramaclaw.3` |
+| 版本（release） | `DRAMACLAW_VERSION`（api/web） | 当前版本请在 `.env` 中显式指定 `2.1.1` |
 | 虾导后端 | `DRAMACLAW_CHAT_BACKEND` | 源码和发布版 Compose 均默认 `hermes` |
-| 端口 | `8780:8780` | REST API |
-| 网关管理端口 | `${ST_NEWAPI_BIND:-127.0.0.1}:${ST_NEWAPI_PORT:-3000}:3000` | 默认只绑 `127.0.0.1`；`.env` 设 `ST_NEWAPI_BIND=0.0.0.0` 放开 |
+| 端口 | `8780:8780`（API）、`8080:80`（Web） | 可通过 `ST_API_PORT` / `ST_WEB_PORT` 调整宿主端口 |
 | 强制环境 | `ST_EDITION=ce`、清空 control-plane/Redis/Celery | CE 模式不可降级 |
 | 数据卷 | `ce-data:/data`（输出为 `/data/output`） | 持久化项目数据库、设置和生成媒体 |
 
 ## 3. 配置 `.env`
 
-> ⚠️ **密钥类默认值（如 `PROMPT_EXPORT_PASSWORD=change_me`）必须改。** 模型网关见 [模型配置](#模型配置)。
+> ⚠️ **密钥类默认值（如 `PROMPT_EXPORT_PASSWORD=change_me`）必须改。** 模型渠道见 [模型配置](#模型配置)。
 
-分组（`.env.example` 内有逐项注释）：本地 NewAPI provisioner、参考媒体 OSS relay（OSS_RELAY_*）、Cognee 知识图谱、文本/图片/视频/音频各模型、图像与视频基础参数、UI、输出目录。渠道、网关地址和 token 通过网页保存到 `settings.db`。
+分组（`.env.example` 内有逐项注释）：镜像构建参数、参考媒体 OSS relay（OSS_RELAY_*）、Cognee 知识图谱、文本/图片/视频/音频各模型、图像与视频基础参数、UI、输出目录。模型渠道、地址、Key 和自定义模型 ID 通过网页保存到 `settings.db`。
 
 ### 发布版本与虾导后端
 
@@ -57,10 +55,9 @@ cp .env.example .env
 
 ```dotenv
 DRAMACLAW_VERSION=2.1.1
-DRAMACLAW_GATEWAY_VERSION=v1.0.0-rc.24-dramaclaw.3
 ```
 
-这两个版本也是发布版 Compose 当前的默认值；显式指定可明确实际使用的版本。
+该版本也是发布版 Compose 当前的默认值；显式指定可明确实际使用的版本。
 可以先检查解析出的镜像，此命令不会启动服务：
 
 ```bash
@@ -131,41 +128,24 @@ docker run --rm -v reelforge_ce-data:/data -v "$PWD":/backup alpine \
 
 然后照常起服务（`docker compose up -d`）。数据卷备份已包含生成媒体；`.env` 仍需单独备份。
 
-- `newapi-data` 卷存放内置网关的 SQLite 数据库（上游渠道、密钥、token），不可再生——按同样方式备份：
-
-```bash
-docker run --rm -v reelforge_newapi-data:/data -v "$PWD":/backup alpine \
-  tar czf /backup/newapi-data.tgz -C /data .
-```
-
-按同样方式恢复到目标卷：
-
-```bash
-docker run --rm -v reelforge_newapi-data:/data -v "$PWD":/backup alpine \
-  tar xzf /backup/newapi-data.tgz -C /data
-```
-
 ## 6. 升级
 
-源码构建（两个 checkout 都拉）：
+源码构建：
 
 ```bash
-git -C ../reelforge-gateway pull   # 从旧 checkout 升级后的第一次：把网关 checkout 放在 ../reelforge-gateway
 git pull
 docker compose up -d --build
 ```
 
-`docker compose up -d --build` 会连内置网关一起从 `../reelforge-gateway` 重新构建（Go + bun，要几分钟）；想要更新的网关就到那个目录 `git pull`。只改了 ReelForge 代码时，只重建两个本地服务：`docker compose up -d --build api web`；只改了网关时：`docker compose up -d --build newapi`。
-
 镜像模式：
 
 ```bash
-# 编辑 .env：DRAMACLAW_VERSION=2.1.1（发布说明要求时同时改 DRAMACLAW_GATEWAY_VERSION）
+# 编辑 .env：DRAMACLAW_VERSION=2.1.1
 docker compose -f docker-compose.release.yml pull
 docker compose -f docker-compose.release.yml up -d
 ```
 
-升级不会碰你的 `.env`；`ce-data` 与 `newapi-data` 卷原样复用。
+升级不会碰你的 `.env`；`ce-data` 卷原样复用。
 
 发布准备时，`docker-compose.release.yml` 中 API/Web 默认版本与应用版本一起更新，
 合入 main 后再打 tag；发布 GitHub Release 时从该 tag 构建镜像。
@@ -191,24 +171,21 @@ docker compose up -d
 
 ### 从旧 checkout 升级
 
-`docker-compose.selfhosted.yml` 与 `docker-compose.selfhosted.release.yml` 已移除，改用上面两份文件——服务名与 `ce-data` / `newapi-data` 数据卷不变，已有数据原样复用。
+旧版内置 `reelforge-gateway` / `newapi` 容器已移除，现统一使用直连多渠道架构与 `api` + `web` 双服务，`ce-data` 数据卷不变，已有项目数据原样复用。
 
 | 以前 | 现在 |
 |---|---|
-| `docker compose up -d --build`（官方网关，源码） | 同一命令，但要**先**把网关 checkout 放在 `../reelforge-gateway`（放在别处就在 `.env` 里设 `DRAMACLAW_GATEWAY_SRC`）；现在会连内置网关一起构建（默认只绑本机、闲置待命）。没有 checkout 会报 `unable to prepare context: path ".../reelforge-gateway" not found` |
-| `docker compose -f docker-compose.release.yml up -d` | 同一命令；网关镜像为 `reelforge/reelforge-gateway` |
-| `docker compose -f docker-compose.selfhosted.yml up -d --build` | 按上一行先 clone 网关，再 `docker compose up -d --build`；`newapi-data` 卷复用，先备份（rc.21 → rc.24 只加表） |
-| `docker compose -f docker-compose.selfhosted.release.yml up -d` | 改用 `docker compose -f docker-compose.release.yml up -d`；同上 |
-| `.env` 里的 `NEWAPI_BASE_URL` / `NEWAPI_API_KEY` / `ST_*_PORT` / `INSTALL_WORLD` / `NEWAPI_PROVISIONER_ENABLED` | 含义不变，继续生效 |
+| `docker compose up -d --build`（需先 clone `../reelforge-gateway`） | 直接在仓库根目录运行 `docker compose up -d --build`，不再需要 `reelforge-gateway` |
+| `docker compose -f docker-compose.release.yml up -d` | 同一命令，仅拉取并启动 `api` 与 `web` |
+| `.env` 里的 `NEWAPI_BASE_URL` / `ST_*_PORT` / `INSTALL_WORLD` | 含义不变，继续生效 |
 
 ## 7. 排错
 
 | 现象 | 排查 |
 |---|---|
-| 容器起不来 | `docker compose logs api`；多半是 `.env` 网关地址/Key 未改或不可达 |
-| 8780 端口占用 | 改 compose `ports` 左值，如 `8888:8780` |
-| 3000 端口被占用（内置网关起不来） | `.env` 设 `ST_NEWAPI_PORT=<空闲端口>` 后重新启动。该端口默认只绑 `127.0.0.1`；`api` 不再等网关健康，不会被这个卡住。 |
-| 模型调用报错 | 确认网关可达、`*_MODEL` 名在网关后台存在 |
+| 容器起不来 | `docker compose logs api`；检查 `.env` 或端口配置 |
+| 8780 / 8080 端口占用 | 在 `.env` 中修改 `ST_API_PORT` / `ST_WEB_PORT` 后重新启动 |
+| 模型调用报错 | 在网页「设置 → 模型配置」确认渠道地址、Key 与模型 ID 正确且可达 |
 
 ## 相关
 
