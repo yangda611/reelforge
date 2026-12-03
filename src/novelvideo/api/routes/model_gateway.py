@@ -76,6 +76,7 @@ from novelvideo.newapi_provisioner import (
     build_channel_payload,
     build_provisioner_status,
     create_or_reuse_relay_token,
+    curate_channel_types,
     delete_channel_by_name,
     ensure_newapi_setup,
     ensure_admin_access_token,
@@ -1446,7 +1447,9 @@ async def get_custom_newapi_channel_types() -> dict[str, Any]:
             cfg = get_provisioner_config()
             try:
                 items = await asyncio.to_thread(
-                    lambda: list_channel_types(cfg, ensure_admin_access_token(cfg))
+                    lambda: curate_channel_types(
+                        list_channel_types(cfg, ensure_admin_access_token(cfg))
+                    )
                 )
             except Exception:
                 items = list_builtin_channel_types()

@@ -5665,3 +5665,76 @@ def test_direct_mode_blocks_dc_fallback_and_routes_text_agent_and_singletons(
     config.get_superpower_pydantic_model(feature_model_env="SEEDANCE2_PROMPT_COMPOSER_MODEL")
     assert captured_calls[0]["model_name"] == "gpt-5-video"
     assert captured_calls[0]["api_key"] == "sk-text-only-8888"
+
+
+def test_curated_channel_types_excludes_retired_and_includes_new_providers(
+    monkeypatch, tmp_path
+):
+    from novelvideo.newapi_provisioner import (
+        HIDDEN_CHANNEL_PROVIDERS,
+        list_builtin_channel_types,
+    )
+
+    _isolate_settings_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("NEWAPI_PROVISIONER_ENABLED", "false")
+
+    builtin_items = list_builtin_channel_types()
+    assert builtin_items[0]["provider"] == "openai"
+    builtin_by_provider = {item["provider"]: item for item in builtin_items}
+
+    assert HIDDEN_CHANNEL_PROVIDERS.isdisjoint(builtin_by_provider.keys())
+    for kept in ("openai", "volcengine", "ali", "openrouter", "anthropic", "deepseek", "comfyui"):
+        assert kept in builtin_by_provider
+
+    assert builtin_by_provider["opencode"]["defaultBaseUrl"] == ""
+    assert builtin_by_provider["opencode"]["requiresBaseUrl"] is True
+    assert builtin_by_provider["commandcode"]["name"] == "Command Code"
+    assert (
+        builtin_by_provider["commandcode"]["defaultBaseUrl"]
+        == "https://api.commandcode.ai/provider"
+    )
+    assert builtin_by_provider["opendesign"]["name"] == "OpenDesign"
+    assert (
+        builtin_by_provider["opendesign"]["defaultBaseUrl"]
+        == "https://api.open-design.ai"
+    )
+    for extra in ("groq", "together", "fireworks", "nvidia", "cerebras", "stepfun", "modelscope", "poe"):
+        assert extra in builtin_by_provider
+
+    # When NewAPI provisioner is enabled, retired channels returned by NewAPI are
+    # filtered out and new curated presets are merged in.
+    monkeypatch.setenv("NEWAPI_PROVISIONER_ENABLED", "true")
+    monkeypatch.setattr(
+        model_gateway,
+        "ensure_admin_access_token",
+        lambda _cfg: AdminToken(
+            admin_user_id=1,
+            admin_username="root",
+            access_token="admin-secret",
+            token_created=False,
+        ),
+    )
+    monkeypatch.setattr(
+        model_gateway,
+        "list_channel_types",
+        lambda _cfg, _admin: [
+            {"type": 1, "provider": "openai", "name": "OpenAI", "status": 1, "capabilities": ["text"]},
+            {"type": 3, "provider": "azure", "name": "Azure", "status": 1, "capabilities": ["text"]},
+            {"type": 51, "provider": "jimeng", "name": "Jimeng", "status": 1, "capabilities": ["video"]},
+            {"type": 57, "provider": "codex", "name": "Codex", "status": 1, "capabilities": ["text"]},
+        ],
+    )
+
+    app = FastAPI()
+    app.include_router(model_gateway.router)
+    client = TestClient(app)
+
+    resp = client.get("/model-gateway/custom/newapi/channel-types")
+    assert resp.status_code == 200, resp.text
+    items = resp.json()["data"]["items"]
+    assert items[0]["provider"] == "openai"
+    providers = {item["provider"] for item in items}
+    assert {"azure", "jimeng", "codex"}.isdisjoint(providers)
+    assert {"openai", "opencode", "commandcode", "opendesign", "volcengine", "ali"}.issubset(
+        providers
+    )

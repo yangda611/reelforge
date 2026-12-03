@@ -38,6 +38,7 @@ import {
   ChannelModelInput,
   ChannelModelsButton,
 } from "@/components/settings/channel-model-input";
+import { ProviderChannelSelect } from "@/components/settings/provider-channel-select";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -3274,58 +3275,38 @@ function QuickLocalNewApiSetup({
 
 const FEATURE_PROVIDER_LABELS: Record<string, string> = {
   openai: "OpenAI",
+  lingke: "Lingke",
+  opencode: "OpenCode",
+  commandcode: "Command Code",
+  opendesign: "OpenDesign",
+  groq: "Groq",
+  together: "Together AI",
+  fireworks: "Fireworks AI",
+  nvidia: "NVIDIA NIM",
+  cerebras: "Cerebras",
+  stepfun: "StepFun",
+  modelscope: "ModelScope",
+  poe: "Poe",
   midjourney: "Midjourney",
-  azure: "Azure",
-  ollama: "Ollama",
-  midjourneyplus: "MidjourneyPlus",
-  openaimax: "OpenAIMax",
-  ohmygpt: "OhMyGPT",
   custom: "Custom",
-  ails: "AILS",
-  aiproxy: "AIProxy",
-  palm: "PaLM",
-  api2gpt: "API2GPT",
-  aigc2d: "AIGC2D",
   anthropic: "Anthropic",
-  baidu: "Baidu",
   zhipu: "Zhipu",
   ali: "Ali",
   xunfei: "Xunfei",
-  "360": "360",
   openrouter: "OpenRouter",
-  aiproxylibrary: "AIProxyLibrary",
-  fastgpt: "FastGPT",
   tencent: "Tencent",
   gemini: "Gemini",
   moonshot: "Moonshot",
   zhipuv4: "ZhipuV4",
-  perplexity: "Perplexity",
-  lingyiwanwu: "LingYiWanWu",
-  aws: "AWS",
-  cohere: "Cohere",
   minimax: "MiniMax",
   sunoapi: "SunoAPI",
-  dify: "Dify",
-  jina: "Jina",
   cloudflare: "Cloudflare",
   siliconflow: "SiliconFlow",
-  vertexai: "VertexAI",
-  mistral: "Mistral",
   deepseek: "DeepSeek",
-  mokaai: "MokaAI",
   volcengine: "VolcEngine",
-  baiduv2: "BaiduV2",
-  xinference: "Xinference",
   xai: "xAI",
-  coze: "Coze",
   kling: "Kling",
-  jimeng: "Jimeng",
-  vidu: "Vidu",
-  submodel: "Submodel",
-  doubaovideo: "DoubaoVideo",
-  sora: "Sora",
-  replicate: "Replicate",
-  codex: "Codex",
+  comfyui: "ComfyUI",
 };
 
 function featureProviderLabel(
@@ -5912,28 +5893,24 @@ function ProviderChannelsBlock({
           </p>
         </div>
         <div className="flex min-w-[260px] items-center gap-2">
-          <Select
+          <ProviderChannelSelect
             value={selectedProvider}
+            options={availableProviders}
+            selectedLabel={featureProviderLabel(
+              selectedProvider,
+              channelTypeByProvider,
+            )}
             onValueChange={(value) =>
               setSelectedProvider(value as FeatureModelProvider)
             }
             disabled={channelTypesLoading || availableProviders.length === 0}
-          >
-            <SelectTrigger size="sm" className="min-w-[170px] flex-1">
-              <SelectValue>
-                {(value: string) =>
-                  featureProviderLabel(value, channelTypeByProvider)
-                }
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent alignItemWithTrigger={false}>
-              {availableProviders.map((item) => (
-                <SelectItem key={item.provider} value={item.provider}>
-                  {item.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+            searchPlaceholder={t(
+              "settings.modelConfig.featureModels.channelCatalogSearch",
+            )}
+            emptyText={t(
+              "settings.modelConfig.featureModels.noMatchingChannels",
+            )}
+          />
           <Button
             type="button"
             size="sm"

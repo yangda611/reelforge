@@ -174,6 +174,57 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "type": 1,
         "base_url": "https://api.lk888.ai",
     },
+    "opencode": {"label": "OpenCode", "type": 1, "base_url": ""},
+    "commandcode": {
+        "label": "Command Code",
+        "type": 1,
+        "base_url": "https://api.commandcode.ai/provider",
+    },
+    "opendesign": {
+        "label": "OpenDesign",
+        "type": 1,
+        "base_url": "https://api.open-design.ai",
+    },
+    "groq": {
+        "label": "Groq",
+        "type": 1,
+        "base_url": "https://api.groq.com/openai",
+    },
+    "together": {
+        "label": "Together AI",
+        "type": 1,
+        "base_url": "https://api.together.xyz",
+    },
+    "fireworks": {
+        "label": "Fireworks AI",
+        "type": 1,
+        "base_url": "https://api.fireworks.ai/inference",
+    },
+    "nvidia": {
+        "label": "NVIDIA NIM",
+        "type": 1,
+        "base_url": "https://integrate.api.nvidia.com",
+    },
+    "cerebras": {
+        "label": "Cerebras",
+        "type": 1,
+        "base_url": "https://api.cerebras.ai",
+    },
+    "stepfun": {
+        "label": "StepFun",
+        "type": 1,
+        "base_url": "https://api.stepfun.com",
+    },
+    "modelscope": {
+        "label": "ModelScope",
+        "type": 1,
+        "base_url": "https://api-inference.modelscope.cn",
+    },
+    "poe": {
+        "label": "Poe",
+        "type": 1,
+        "base_url": "https://api.poe.com",
+    },
 }
 
 
@@ -1370,7 +1421,61 @@ _BUILTIN_CHANNEL_CAPABILITIES: dict[str, list[str]] = {
     "anthropic": ["text", "vision"],
     "claude": ["text", "vision"],
     "lingke": ["text", "vision", "embedding", "image", "video", "audio"],
+    "opencode": ["text", "vision", "embedding", "image", "video", "audio"],
+    "commandcode": ["text", "vision"],
+    "opendesign": ["text", "vision", "image"],
+    "groq": ["text", "vision", "audio"],
+    "together": ["text", "vision", "embedding", "image"],
+    "fireworks": ["text", "vision", "embedding", "image"],
+    "nvidia": ["text", "vision", "embedding"],
+    "cerebras": ["text"],
+    "stepfun": ["text", "vision", "image", "audio"],
+    "modelscope": ["text", "vision", "embedding", "image"],
+    "poe": ["text", "vision", "image", "video", "audio"],
 }
+
+HIDDEN_CHANNEL_PROVIDERS: frozenset[str] = frozenset(
+    {
+        "azure",
+        "ollama",
+        "midjourneyplus",
+        "openaimax",
+        "ohmygpt",
+        "ails",
+        "aiproxy",
+        "palm",
+        "api2gpt",
+        "aigc2d",
+        "baidu",
+        "360",
+        "aiproxylibrary",
+        "fastgpt",
+        "perplexity",
+        "aws",
+        "lingyiwanwu",
+        "cohere",
+        "dify",
+        "jina",
+        "vertexai",
+        "mistral",
+        "mokaai",
+        "baiduv2",
+        "xinference",
+        "coze",
+        "jimeng",
+        "submodel",
+        "vidu",
+        "doubaovideo",
+        "sora",
+        "replicate",
+        "codex",
+    }
+)
+
+
+def _channel_sort_key(item: dict[str, Any]) -> tuple[int, int, str]:
+    provider = str(item.get("provider") or "").strip().lower()
+    return (0 if provider == "openai" else 1, int(item.get("type") or 0), provider)
 
 
 def list_builtin_channel_types() -> list[dict[str, Any]]:
@@ -1379,7 +1484,12 @@ def list_builtin_channel_types() -> list[dict[str, Any]]:
     seen_providers: set[str] = set()
     for provider, preset in PROVIDER_PRESETS.items():
         clean_provider = str(provider or "").strip().lower()
-        if not clean_provider or clean_provider == "claude" or clean_provider in seen_providers:
+        if (
+            not clean_provider
+            or clean_provider == "claude"
+            or clean_provider in HIDDEN_CHANNEL_PROVIDERS
+            or clean_provider in seen_providers
+        ):
             continue
         seen_providers.add(clean_provider)
         default_base_url = str(preset.get("base_url") or "").strip()
@@ -1404,7 +1514,7 @@ def list_builtin_channel_types() -> list[dict[str, Any]]:
                 "supportsBaseUrlOverride": True,
             }
         )
-    if "comfyui" not in seen_providers:
+    if "comfyui" not in seen_providers and "comfyui" not in HIDDEN_CHANNEL_PROVIDERS:
         items.append(
             {
                 "type": 63,
@@ -1419,7 +1529,25 @@ def list_builtin_channel_types() -> list[dict[str, Any]]:
                 "supportsBaseUrlOverride": True,
             }
         )
-    return sorted(items, key=lambda item: (item["type"], item["provider"]))
+    return sorted(items, key=_channel_sort_key)
+
+
+def curate_channel_types(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Filter retired providers and merge active built-in presets into a channel list."""
+    merged: list[dict[str, Any]] = []
+    seen_providers: set[str] = set()
+    for item in items:
+        provider = str(item.get("provider") or "").strip().lower()
+        if not provider or provider in HIDDEN_CHANNEL_PROVIDERS or provider in seen_providers:
+            continue
+        seen_providers.add(provider)
+        merged.append(item)
+    for builtin in list_builtin_channel_types():
+        provider = str(builtin.get("provider") or "").strip().lower()
+        if provider and provider not in seen_providers:
+            seen_providers.add(provider)
+            merged.append(builtin)
+    return sorted(merged, key=_channel_sort_key)
 
 
 def update_channel(
