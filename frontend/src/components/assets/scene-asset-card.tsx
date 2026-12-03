@@ -10,8 +10,6 @@ import {
   RefreshCw,
   Trash2,
   Upload,
-  X,
-  Download,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -35,6 +33,7 @@ import {
 import { ASSET_CARD_META_BADGE_CLASS } from "@/components/assets/asset-card-styles";
 import { CopyAssetLinkButton } from "@/components/assets/copy-asset-link-button";
 import { CreditCostInline } from "@/components/credit-cost-inline";
+import { LightboxOverlay } from "@/components/lightbox-image";
 import { ViewportLazyImage } from "@/components/viewport-lazy-image";
 import type { CreditPromotionDisplay } from "@/components/credits/credit-visual";
 import { resolveMediaUrl } from "@/lib/media-url";
@@ -667,35 +666,13 @@ export function SceneAssetCard({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-      {previewSrc && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6"
-          onClick={() => setPreviewSrc(null)}
-        >
-          <a
-            href={previewSrc}
-            download
-            aria-label="Download image"
-            className="absolute right-14 top-4 rounded-full bg-background/80 p-2 text-foreground/80 transition duration-150 hover:scale-105 hover:bg-background hover:text-foreground"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <Download className="size-5" />
-          </a>
-          <button
-            type="button"
-            onClick={() => setPreviewSrc(null)}
-            className="absolute right-4 top-4 rounded-full bg-background/80 p-2 text-foreground/80 transition duration-150 hover:scale-105 hover:bg-background hover:text-foreground"
-          >
-            <X className="size-5" />
-          </button>
-          <img
-            src={previewSrc}
-            alt={previewLabel}
-            className="max-h-[calc(100vh-48px)] max-w-[calc(100vw-48px)] rounded-[8px] object-contain"
-            onClick={(e) => e.stopPropagation()}
-          />
-        </div>
-      )}
+      <LightboxOverlay
+        open={Boolean(previewSrc)}
+        src={previewSrc ?? ""}
+        alt={previewLabel}
+        imageClassName="max-h-[calc(100vh-48px)] max-w-[calc(100vw-48px)] rounded-[8px]"
+        onClose={() => setPreviewSrc(null)}
+      />
     </>
   );
 }

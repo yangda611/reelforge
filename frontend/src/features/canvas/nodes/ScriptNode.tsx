@@ -40,6 +40,7 @@ import {
   type ScriptGenAction,
   type ScriptNodeData,
 } from '@/features/canvas/domain/canvasNodes';
+import { LightboxOverlay } from '@/components/lightbox-image';
 import { requestFitToNewNodes } from '@/features/canvas/canvasTemplate';
 import { isRenderableImageSrc, resolveImageDisplayUrl } from '@/features/canvas/application/imageData';
 import { localizeNodeDisplayName } from '@/features/canvas/domain/nodeDisplay';
@@ -1068,31 +1069,16 @@ function ScriptImageCell({ url, onCommit }: ScriptImageCellProps) {
         <span className="text-[10px] leading-tight text-red-400">{uploadError}</span>
       ) : null}
       {fileInput}
-      {previewOpen
-        ? createPortal(
-            <div
-              className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 p-8"
-              onClick={() => setPreviewOpen(false)}
-            >
-              <img
-                src={resolveImageDisplayUrl(url)}
-                alt=""
-                className="max-h-full max-w-full rounded object-contain"
-                draggable={false}
-                onClick={(event) => event.stopPropagation()}
-              />
-              <button
-                type="button"
-                onClick={() => setPreviewOpen(false)}
-                title={t('node.scriptNode.closePreview')}
-                className="absolute right-6 top-6 rounded p-2 text-white/80 transition-colors hover:bg-white/15 hover:text-white"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>,
-            document.body,
-          )
-        : null}
+      <LightboxOverlay
+        open={previewOpen}
+        src={resolveImageDisplayUrl(url)}
+        alt=""
+        showDownload={false}
+        closeTitle={t('node.scriptNode.closePreview')}
+        zIndexClassName="z-[120]"
+        imageClassName="max-h-full max-w-full rounded"
+        onClose={() => setPreviewOpen(false)}
+      />
     </div>
   );
 }
