@@ -2380,4 +2380,82 @@ describe("SettingsDialog pages", () => {
       },
     });
   });
+
+  it("allows selecting direct network proxy mode per channel and persists settings.proxyMode", async () => {
+    useSettingsStore.setState((state) => ({
+      featureModelConfig: {
+        ...state.featureModelConfig,
+        providerChannels: {},
+        mediaModels: {},
+      },
+    }));
+    modelGatewayMocks.config = {
+      mode: "custom",
+      effective: { source: "custom", baseUrl: "", apiKeyPreview: "", configured: false },
+      custom: {
+        llmMode: "advanced",
+        directMultiChannel: true,
+        baseUrl: "",
+        apiKeyPreview: "",
+        configured: false,
+        adminBaseUrl: "",
+        tokenName: "",
+        tokenId: "",
+      },
+      provisioner: {
+        enabled: false,
+        adminBaseUrl: "",
+        dbConfigured: false,
+        adminUsername: "",
+        relayTokenName: "",
+        relayBaseUrl: "",
+        providers: {},
+        providerChannels: [],
+        mediaModels: {},
+        embeddingModel: undefined,
+        featureModels: {},
+        mediaModelsReplaceCatalog: false,
+      },
+    };
+    modelGatewayMocks.saveProviderChannels.mockResolvedValue({
+      ok: true,
+      data: { channels: [], mediaModels: {}, embeddingModel: null },
+    });
+
+    const user = userEvent.setup();
+    renderSettingsDialog();
+
+    await user.click(
+      screen.getByRole("button", {
+        name: zhT("settings.modelConfig.featureModels.addChannel"),
+      }),
+    );
+
+    const keyInput = screen.getByPlaceholderText("sk-...");
+    fireEvent.change(keyInput, { target: { value: "sk-direct-channel" } });
+
+    const proxyTrigger = screen.getByRole("combobox", {
+      name: zhT("settings.modelConfig.featureModels.proxyMode"),
+    });
+    await user.click(proxyTrigger);
+    await user.click(
+      await screen.findByRole("option", {
+        name: zhT("settings.modelConfig.featureModels.proxyModeDirect"),
+      }),
+    );
+
+    await user.click(
+      screen.getByRole("button", {
+        name: zhT("settings.modelConfig.featureModels.saveChannels"),
+      }),
+    );
+
+    await waitFor(() => {
+      expect(modelGatewayMocks.saveProviderChannels).toHaveBeenCalledTimes(1);
+    });
+    const payload = modelGatewayMocks.saveProviderChannels.mock.calls[0]?.[0] as {
+      channels: Array<{ settings?: Record<string, unknown> }>;
+    };
+    expect(payload.channels[0]?.settings).toEqual({ proxyMode: "direct" });
+  });
 });

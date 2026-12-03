@@ -2709,7 +2709,15 @@
     "listSeparator": ", ",
     "processing": "A processar…",
     "gatewayErrors": {
-      "outputRetries": "A saída estruturada do modelo falhou na validação após várias tentativas (possível truncamento ou formato incorreto). Tente novamente ou troque de modelo de texto."
+      "authInvalid": "O gateway devolveu 401: chave de API inválida. Verifique ou substitua a chave em Definições → Modelos e Canais.",
+      "timeout": "Tempo limite do gateway excedido. Tente novamente mais tarde ou troque de modelo.",
+      "modelNotFound": "Modelo não encontrado no gateway. Troque o modelo de texto nas Definições.",
+      "viewDetails": "Ver detalhes",
+      "goToSettings": "Ir para Definições",
+      "outputRetries": "A saída estruturada do modelo falhou na validação após várias tentativas (possível truncamento ou formato incorreto). Tente novamente ou troque de modelo de texto.",
+      "badGateway": "O gateway devolveu 502 / serviço upstream temporariamente indisponível. Tente novamente mais tarde ou troque de canal/modelo em Definições → Modelos e Canais.",
+      "proxyTls": "Falha ao ligar ao gateway através do proxy do sistema (erro de ligação ou handshake TLS). Verifique o proxy local ou defina este canal como Ligação direta (ignorar proxy) em Definições → Modelos e Canais.",
+      "networkUnreachable": "Não foi possível alcançar o gateway de modelos. Verifique o URL do gateway, a ligação de rede ou as definições de proxy do canal."
     }
   },
   "ingest": {
@@ -7749,6 +7757,10 @@
         "upstreamKey": "Chave da API upstream",
         "baseUrlOverride": "URL base personalizado",
         "baseUrlPlaceholder": "Normalmente vazio; utiliza a predefinição do fornecedor",
+        "proxyMode": "Proxy de rede",
+        "proxyModeInherit": "Predefinido (Proxy do sistema)",
+        "proxyModeDirect": "Direto (Ignorar proxy)",
+        "proxyModeSystem": "Forçar proxy do sistema",
         "removeChannel": "Remover canal",
         "noChannelsHint": "Ainda não foi adicionado nenhum canal de fornecedor. Adicione primeiro um canal e, em seguida, selecione-o para os modelos associados às funcionalidades.",
         "noChannels": "Adicione primeiro um canal de fornecedor.",

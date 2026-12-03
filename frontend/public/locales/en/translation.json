@@ -2709,7 +2709,15 @@
     "listSeparator": ", ",
     "processing": "Processing…",
     "gatewayErrors": {
-      "outputRetries": "Structured model output failed validation after multiple retries (likely truncated output or format mismatch). Retry or switch to a more reliable text model."
+      "authInvalid": "Gateway returned 401: Invalid API Key. Check or replace your key in Settings → Models & Channels.",
+      "timeout": "Gateway timed out. Retry later or switch models.",
+      "modelNotFound": "Model not found on gateway. Switch text model in Settings.",
+      "viewDetails": "View details",
+      "goToSettings": "Go to Settings",
+      "outputRetries": "Structured model output failed validation after multiple retries (likely truncated output or format mismatch). Retry or switch to a more reliable text model.",
+      "badGateway": "Gateway returned 502 / upstream service temporarily unavailable. Retry later or switch channel/model in Settings → Models & Channels.",
+      "proxyTls": "Failed to connect to the model gateway via the system proxy (connection or TLS handshake failed). Check your local proxy, or set this channel to Direct (Bypass Proxy) in Settings → Models & Channels.",
+      "networkUnreachable": "Unable to reach the model gateway. Check the gateway URL, network connection, or channel proxy settings."
     }
   },
   "ingest": {
@@ -7625,6 +7633,10 @@
         "upstreamKey": "Upstream API Key",
         "baseUrlOverride": "Base URL Override",
         "baseUrlPlaceholder": "Usually empty; uses provider preset",
+        "proxyMode": "Network Proxy",
+        "proxyModeInherit": "Default (System Proxy)",
+        "proxyModeDirect": "Direct (Bypass Proxy)",
+        "proxyModeSystem": "Force System Proxy",
         "removeChannel": "Remove channel",
         "noChannelsHint": "No provider channel has been added yet. Add a channel first, then select it for feature models.",
         "noChannels": "Add a provider channel first.",

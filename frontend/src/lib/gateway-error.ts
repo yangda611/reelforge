@@ -13,6 +13,9 @@ export type GatewayErrorKind =
   | "model_not_found"
   | "rate_limit"
   | "output_retries"
+  | "bad_gateway"
+  | "proxy_tls"
+  | "network_unreachable"
   | "unknown";
 
 export interface ClassifiedGatewayError {
@@ -72,6 +75,35 @@ export function classifyGatewayError(
   ) {
     return { kind: "output_retries", statusCode, model };
   }
+  if (
+    statusCode === 502 ||
+    statusCode === 520 ||
+    statusCode === 521 ||
+    statusCode === 522 ||
+    statusCode === 523 ||
+    (statusCode === 503 && /<!doctype html|<html|cf-error-details/.test(lowered)) ||
+    /\bbad gateway\b|error code 502/.test(lowered)
+  ) {
+    return { kind: "bad_gateway", statusCode, model };
+  }
+  const isDirect = /via_proxy=direct/.test(lowered);
+  if (
+    !isDirect &&
+    (/ssleoferror|unexpected_eof_while_reading|proxyerror/.test(lowered) ||
+      (/via_proxy=system/.test(lowered) &&
+        /connecterror|connecttimeout|endofstream|clientconnectorerror|ssl|eof|connectionrefused/.test(
+          lowered,
+        )))
+  ) {
+    return { kind: "proxy_tls", statusCode, model };
+  }
+  if (
+    /connecterror|connecttimeout|clientconnectorerror|connectionrefusederror|gaierror|nameresolutionerror|无法连接网关/.test(
+      lowered,
+    )
+  ) {
+    return { kind: "network_unreachable", statusCode, model };
+  }
   return { kind: "unknown", statusCode, model };
 }
 
@@ -105,6 +137,21 @@ export function gatewayErrorHumanMessage(
       return t("common.gatewayErrors.outputRetries", {
         defaultValue:
           "模型结构化输出多次校验未通过（可能因输出过长被截断或模型未按约定格式返回），请重试或更换更稳定的文本模型。",
+      });
+    case "bad_gateway":
+      return t("common.gatewayErrors.badGateway", {
+        defaultValue:
+          "模型网关返回 502/上游服务暂时不可用（中转站源站或上游渠道异常），请稍后重试或在 设置 → 模型与渠道 中切换模型/渠道。",
+      });
+    case "proxy_tls":
+      return t("common.gatewayErrors.proxyTls", {
+        defaultValue:
+          "无法连接模型网关（经系统代理建立连接或 TLS 握手失败）。请检查本地代理，或在 设置 → 模型与渠道 中将该渠道设为「直连（不使用系统代理）」。",
+      });
+    case "network_unreachable":
+      return t("common.gatewayErrors.networkUnreachable", {
+        defaultValue:
+          "无法连接到模型网关，请检查网关地址、网络连接或渠道代理设置。",
       });
     default:
       return null;

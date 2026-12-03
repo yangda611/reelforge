@@ -14,7 +14,7 @@ import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
 
-import httpx
+from novelvideo.shared.http_client import build_httpx_async_client
 
 HUIMENGI_BASE_URL = "https://api.huimengi.com"
 HUIMENG_VIDEO_BACKEND_PREFIX = "huimeng_"
@@ -341,7 +341,7 @@ class HuimengiTaskClient:
         body = {"model": model, "params": params}
         if idempotency_key:
             body["idempotency_key"] = idempotency_key
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with build_httpx_async_client(timeout=self.timeout) as client:
             response = await client.post(
                 f"{self.base_url}/api/v1/tasks",
                 headers=self.headers,
@@ -357,7 +357,7 @@ class HuimengiTaskClient:
         return data
 
     async def get_task(self, task_id: str) -> dict:
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with build_httpx_async_client(timeout=self.timeout) as client:
             response = await client.get(
                 f"{self.base_url}/api/v1/tasks/{task_id}",
                 headers=self.headers,
@@ -398,7 +398,7 @@ class HuimengiTaskClient:
         raise TimeoutError("Timeout waiting for HuiMeng task completion")
 
     async def download_url(self, url: str, output_path: str) -> bytes:
-        async with httpx.AsyncClient(timeout=180.0, follow_redirects=True) as client:
+        async with build_httpx_async_client(timeout=180.0, follow_redirects=True) as client:
             response = await client.get(url)
         if response.status_code != 200:
             raise RuntimeError(f"HuiMeng result download failed: HTTP {response.status_code}")
@@ -414,7 +414,7 @@ class HuimengiTaskClient:
         return response.content
 
     async def download_image_url(self, url: str, output_path: str) -> bytes:
-        async with httpx.AsyncClient(timeout=180.0, follow_redirects=True) as client:
+        async with build_httpx_async_client(timeout=180.0, follow_redirects=True) as client:
             response = await client.get(url)
         if response.status_code != 200:
             raise RuntimeError(

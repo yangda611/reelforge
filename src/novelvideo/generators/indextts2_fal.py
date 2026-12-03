@@ -13,6 +13,10 @@ from novelvideo.media_archive_copy import copy_archived_result
 
 from novelvideo.ports import get_usage_meter, update_current_model_call_log
 from novelvideo.shared.billing_errors import is_fatal_billing_error
+from novelvideo.shared.http_client import (
+    build_httpx_async_client,
+    format_transport_error,
+)
 from novelvideo.egress_context import (
     TrustedEgressContext,
     ambient_organization_egress_context,
@@ -142,6 +146,7 @@ class IndexTTS2FalClient:
         )
         if self.provider not in {"newapi", "fal"}:
             self.provider = "newapi"
+        self.proxy_mode: str | None = None
         if self.provider == "newapi":
             resolved_model = model or INDEXTTS2_NEWAPI_MODEL
             self.model = resolved_model
@@ -162,6 +167,7 @@ class IndexTTS2FalClient:
                     )
                     self.endpoint = endpoint or direct_target.base_url
                     self.model = direct_target.upstream_model
+                    self.proxy_mode = getattr(direct_target, "proxy_mode", None)
                 else:
                     gateway = get_effective_newapi_gateway_config()
                     self.api_key = (
@@ -347,7 +353,7 @@ class IndexTTS2FalClient:
             body["emotion_prompt"] = str(emotion_prompt).strip()
 
         try:
-            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+            async with build_httpx_async_client(timeout=self.timeout_seconds) as client:
                 response = await client.post(
                     self.endpoint,
                     headers={
@@ -412,8 +418,10 @@ class IndexTTS2FalClient:
         }
 
         try:
-            async with httpx.AsyncClient(
-                timeout=self.timeout_seconds, follow_redirects=True
+            async with build_httpx_async_client(
+                timeout=self.timeout_seconds,
+                proxy_mode=getattr(self, "proxy_mode", None),
+                follow_redirects=True,
             ) as client:
                 response = await client.post(
                     request_endpoint,
@@ -478,7 +486,11 @@ class IndexTTS2FalClient:
             if isinstance(exc, (httpx.TransportError, httpx.TimeoutException)):
                 return TTSResult(
                     success=False,
-                    error=f"{exc.__class__.__name__}: {exc}",
+                    error=format_transport_error(
+                        exc,
+                        url=request_endpoint,
+                        proxy_mode=getattr(self, "proxy_mode", None),
+                    ),
                 )
             return TTSResult(
                 success=False, error=f"{exc.__class__.__name__}: NewAPI audio failed"

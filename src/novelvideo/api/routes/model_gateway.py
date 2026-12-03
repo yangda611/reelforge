@@ -350,6 +350,7 @@ class DirectChannelModelsBody(BaseModel):
     provider: str = ""
     base_url: str | None = Field(default=None, alias="baseUrl")
     api_key: str | None = Field(default=None, alias="apiKey")
+    proxy_mode: str | None = Field(default=None, alias="proxyMode")
 
 
 class FeatureModelMappingBody(BaseModel):
@@ -684,11 +685,15 @@ async def probe_saved_model_gateway() -> dict[str, Any]:
                 "message": "未配置模型网关，请先在设置中配置网关",
             },
         }
+    probe_kwargs: dict[str, Any] = {"model": llm.model}
+    proxy_mode = getattr(llm, "proxy_mode", None)
+    if proxy_mode:
+        probe_kwargs["proxy_mode"] = proxy_mode
     result = await asyncio.to_thread(
         probe_model_gateway,
         llm.base_url,
         llm.api_key,
-        model=llm.model,
+        **probe_kwargs,
     )
     return {"ok": True, "data": result}
 
@@ -1469,12 +1474,17 @@ async def get_custom_direct_channel_models(
     except PermissionError as exc:
         raise _permission_error(exc) from None
     try:
+        fetch_kwargs: dict[str, Any] = {
+            "channel_id": body.channel_id or "",
+            "provider": body.provider or "",
+            "base_url": body.base_url or "",
+            "api_key": body.api_key or "",
+        }
+        if body.proxy_mode is not None:
+            fetch_kwargs["proxy_mode"] = body.proxy_mode
         models = await asyncio.to_thread(
             fetch_direct_channel_models,
-            channel_id=body.channel_id or "",
-            provider=body.provider or "",
-            base_url=body.base_url or "",
-            api_key=body.api_key or "",
+            **fetch_kwargs,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None

@@ -10,6 +10,7 @@ from typing import Any
 KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
 PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*){0,3}$")
 CONTROL_TYPES = {"select", "number", "switch", "text", "multiselect"}
+IMAGE_SIZE_FORMATS = frozenset({"auto", "dimensions", "aspect_ratio", "resolution"})
 JS_MAX_SAFE_INTEGER = 2**53 - 1
 MAX_MEDIA_IMAGE_PIXELS = 16_777_216
 BLOCKED_ROOTS = {
@@ -481,6 +482,13 @@ def validate_media_request_schema(schema: object) -> dict[str, Any]:
             or path.split(".", 1)[0].lower() in BLOCKED_ROOTS
         ):
             raise MediaModelSchemaError(f"invalid omit path: {path}")
+    size_format = schema.get("sizeFormat")
+    if size_format is not None:
+        if (
+            not isinstance(size_format, str)
+            or size_format.strip().lower() not in IMAGE_SIZE_FORMATS
+        ):
+            raise MediaModelSchemaError(f"invalid sizeFormat: {size_format}")
     return schema
 
 

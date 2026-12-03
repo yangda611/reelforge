@@ -31,6 +31,10 @@ from novelvideo.ports.egress_operations import (
 )
 from novelvideo.ports.model_credentials import ModelCredentialError, RequestCredential
 from novelvideo.shared.billing_errors import is_fatal_billing_error
+from novelvideo.shared.http_client import (
+    build_httpx_async_client,
+    format_transport_error,
+)
 from novelvideo.shared.provider_costs import is_definite_no_cost_http_rejection
 from novelvideo.generators.huimengi import (
     HuimengTaskFailed,
@@ -57,6 +61,15 @@ _VALID_IMAGE_SIZES = {"512", "1K", "2K", "4K"}
 _OPENROUTER_IMAGE_CAPABILITY_CACHE: dict[str, tuple[bool, str]] = {}
 _NEWAPI_UNREACHABLE_RELAY_HOSTS: dict[tuple[str, str], float] = {}
 _NEWAPI_UNREACHABLE_RELAY_TTL_SECONDS = 900.0
+_NEWAPI_IMAGE_SIZE_DIALECT_CACHE: dict[tuple[str, str], str] = {}
+_NEWAPI_SIZE_DIALECT_DIMENSIONS = "dimensions"
+_NEWAPI_SIZE_DIALECT_ASPECT_RATIO = "aspect_ratio"
+_NEWAPI_SIZE_DIALECT_RESOLUTION = "resolution"
+_NEWAPI_SIZE_DIALECT_ORDER = (
+    _NEWAPI_SIZE_DIALECT_DIMENSIONS,
+    _NEWAPI_SIZE_DIALECT_ASPECT_RATIO,
+    _NEWAPI_SIZE_DIALECT_RESOLUTION,
+)
 _OPENAI_VALID_QUALITIES = {"low", "medium", "high", "auto"}
 _OPENAI_MIN_PIXELS = 655_360
 _OPENAI_MAX_PIXELS = 8_294_400
@@ -462,6 +475,7 @@ async def _download_image_bytes_with_retry(
     *,
     label: str,
     timeout: float = 60.0,
+    proxy_mode: str | None = None,
 ) -> bytes:
     """GET a generated artifact, retrying only transport-level truncation.
 
@@ -471,12 +485,14 @@ async def _download_image_bytes_with_retry(
     ``tests/test_transport_retry_disabled.py`` pins that no billed request is
     re-sent; this GET is a plain CDN read of an already-settled artifact.
     """
-    import httpx
-
     last_error: Exception | None = None
     for attempt in range(1, _IMAGE_DOWNLOAD_MAX_ATTEMPTS + 1):
         try:
-            async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as fetch:
+            async with build_httpx_async_client(
+                timeout=timeout,
+                proxy_mode=proxy_mode,
+                follow_redirects=True,
+            ) as fetch:
                 response = await fetch.get(url)
             response.raise_for_status()
             return response.content
@@ -723,8 +739,6 @@ def _truncate_openrouter_debug(value: object, limit: int = 240) -> str:
 
 async def _check_openrouter_image_capability(api_key: str, model: str) -> tuple[bool, str]:
     """检查 OpenRouter 模型是否声明支持 image output。"""
-    import httpx
-
     cache_key = f"{model}:{hashlib.sha1((api_key or '').encode('utf-8')).hexdigest()[:8]}"
     cached = _OPENROUTER_IMAGE_CAPABILITY_CACHE.get(cache_key)
     if cached is not None:
@@ -739,7 +753,7 @@ async def _check_openrouter_image_capability(api_key: str, model: str) -> tuple[
     }
 
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with build_httpx_async_client(timeout=30.0) as client:
             response = await client.get(f"{base_url}/models", headers=headers)
             response.raise_for_status()
             result = response.json()
@@ -1386,7 +1400,7 @@ async def _call_openrouter_image_api(
             print(f"[OpenRouter] {detail}")
             return None, "", detail
 
-        async with httpx.AsyncClient(timeout=300.0) as client:
+        async with build_httpx_async_client(timeout=300.0) as client:
             response = await client.post(
                 f"{base_url}/chat/completions",
                 json=payload,
@@ -1460,7 +1474,7 @@ async def _call_openrouter_image_api(
     except Exception as e:
         if is_fatal_billing_error(e):
             raise
-        detail = f"{type(e).__name__}: {e!r}"
+        detail = format_transport_error(e, url=f"{base_url}/chat/completions")
         print(f"[OpenRouter] 请求异常: {detail}")
         return None, "", f"请求异常: {detail}"
 
@@ -1652,7 +1666,7 @@ async def _call_openai_image_api(
         await _refund(reservation_id, "openai_image_api", type(exc).__name__)
         if is_fatal_billing_error(exc):
             raise
-        detail = f"{type(exc).__name__}: {exc!r}"
+        detail = format_transport_error(exc)
         print(f"[OpenAI Image] 请求异常: {detail}")
         return None, "", f"请求异常: {detail}"
 
@@ -1686,6 +1700,222 @@ def _should_include_third_party_newapi_size_fields(
     return True
 
 
+def _newapi_image_size_dialect_cache_key(endpoint: str, model: str) -> tuple[str, str]:
+    parsed = urlparse(str(endpoint or "").strip())
+    host = (parsed.hostname or str(endpoint or "").strip()).strip().lower()
+    return (host, str(model or "").strip().lower())
+
+
+def _is_fixed_aspect_ratio(aspect_ratio: str) -> bool:
+    clean = str(aspect_ratio or "").strip().lower()
+    return bool(clean) and clean not in {"auto", "adaptive"}
+
+
+def _dialect_is_available(
+    dialect: str,
+    *,
+    has_dimensions: bool,
+    aspect_ratio: str,
+    image_size: str,
+) -> bool:
+    if dialect == _NEWAPI_SIZE_DIALECT_DIMENSIONS:
+        return has_dimensions
+    if dialect == _NEWAPI_SIZE_DIALECT_ASPECT_RATIO:
+        return _is_fixed_aspect_ratio(aspect_ratio)
+    if dialect == _NEWAPI_SIZE_DIALECT_RESOLUTION:
+        return bool(str(image_size or "").strip())
+    return False
+
+
+def _resolve_initial_third_party_size_dialect(
+    *,
+    endpoint: str,
+    model: str,
+    request_schema: dict[str, Any],
+    aspect_ratio: str,
+    has_dimensions: bool,
+    image_size: str,
+) -> tuple[str, bool]:
+    explicit = str(request_schema.get("sizeFormat") or "").strip().lower()
+    if explicit in _NEWAPI_SIZE_DIALECT_ORDER:
+        if _dialect_is_available(
+            explicit,
+            has_dimensions=has_dimensions,
+            aspect_ratio=aspect_ratio,
+            image_size=image_size,
+        ):
+            return explicit, False
+    cache_key = _newapi_image_size_dialect_cache_key(endpoint, model)
+    learned = _NEWAPI_IMAGE_SIZE_DIALECT_CACHE.get(cache_key, "")
+    if not learned:
+        try:
+            from novelvideo.model_gateway_settings import get_learned_image_size_dialect
+
+            learned = get_learned_image_size_dialect(endpoint, model)
+            if learned:
+                _NEWAPI_IMAGE_SIZE_DIALECT_CACHE[cache_key] = learned
+        except Exception:
+            learned = ""
+    if learned and _dialect_is_available(
+        learned,
+        has_dimensions=has_dimensions,
+        aspect_ratio=aspect_ratio,
+        image_size=image_size,
+    ):
+        return learned, True
+    if has_dimensions:
+        return _NEWAPI_SIZE_DIALECT_DIMENSIONS, True
+    if str(image_size or "").strip():
+        return _NEWAPI_SIZE_DIALECT_RESOLUTION, True
+    if _is_fixed_aspect_ratio(aspect_ratio):
+        return _NEWAPI_SIZE_DIALECT_ASPECT_RATIO, True
+    return _NEWAPI_SIZE_DIALECT_DIMENSIONS, True
+
+
+def _apply_third_party_size_dialect(
+    payload: dict[str, object],
+    *,
+    dialect: str,
+    width: int | None,
+    height: int | None,
+    aspect_ratio: str,
+    image_size: str,
+    added_aspect_ratio_field: bool = False,
+) -> bool:
+    """Apply ``dialect`` to ``payload`` in-place; returns whether ``aspect_ratio`` was injected."""
+    if added_aspect_ratio_field:
+        payload.pop("aspect_ratio", None)
+    injected_aspect_ratio = False
+    if dialect == _NEWAPI_SIZE_DIALECT_DIMENSIONS and width and height:
+        payload["size"] = f"{width}x{height}"
+    elif dialect == _NEWAPI_SIZE_DIALECT_ASPECT_RATIO and _is_fixed_aspect_ratio(aspect_ratio):
+        payload["size"] = aspect_ratio
+    elif dialect == _NEWAPI_SIZE_DIALECT_RESOLUTION and image_size:
+        payload["size"] = str(image_size).upper()
+        if _is_fixed_aspect_ratio(aspect_ratio) and "aspect_ratio" not in payload:
+            payload["aspect_ratio"] = aspect_ratio
+            injected_aspect_ratio = True
+    elif width and height:
+        payload["size"] = f"{width}x{height}"
+    elif image_size:
+        payload["size"] = str(image_size).upper()
+    if image_size:
+        payload.setdefault("resolution", str(image_size).upper())
+    return injected_aspect_ratio
+
+
+def _next_third_party_size_dialect_on_rejection(
+    *,
+    status_code: int | None,
+    body: str,
+    tried_dialects: set[str],
+    aspect_ratio: str,
+    has_dimensions: bool,
+    image_size: str,
+) -> str | None:
+    """Select the next ``size`` dialect when a relay rejects ``size`` before generation."""
+    lowered = str(body or "").lower()
+    if not lowered or "<!doctype html" in lowered or "<html" in lowered:
+        return None
+    if status_code in {400, 422}:
+        pass
+    elif status_code == 500:
+        # Some OneAPI/NewAPI relays wrap upstream 400 validation errors as HTTP 500
+        # with ``code: "invalid_request"`` (e.g. "size must be a supported ...").
+        if not any(
+            token in lowered
+            for token in (
+                "invalid_request",
+                "invalid_parameter",
+                "bad_request",
+                "invalid_argument",
+                "must be a supported",
+                "unsupported size",
+                "invalid size",
+            )
+        ):
+            return None
+    else:
+        return None
+
+    if "size" not in lowered:
+        return None
+    if any(
+        blocker in lowered
+        for blocker in (
+            "unauthorized",
+            "invalid token",
+            "invalid api key",
+            "insufficient",
+            "quota",
+            "rate limit",
+            "moderation",
+            "content_policy",
+            "safety",
+        )
+    ):
+        return None
+    if not any(
+        hint in lowered
+        for hint in (
+            "aspect ratio",
+            "aspect_ratio",
+            "supported",
+            "invalid",
+            "must be",
+            "unsupported",
+            "format",
+            "resolution",
+            "width",
+            "height",
+            "1k",
+            "2k",
+            "4k",
+        )
+    ):
+        return None
+
+    preferred: list[str] = []
+    if "aspect ratio" in lowered or "aspect_ratio" in lowered:
+        preferred.append(_NEWAPI_SIZE_DIALECT_ASPECT_RATIO)
+    elif any(token in lowered for token in ("1k", "2k", "3k", "4k", "resolution")) and "x" not in lowered:
+        preferred.append(_NEWAPI_SIZE_DIALECT_RESOLUTION)
+    elif any(token in lowered for token in ("width", "height", "pixel")):
+        preferred.append(_NEWAPI_SIZE_DIALECT_DIMENSIONS)
+    for candidate in _NEWAPI_SIZE_DIALECT_ORDER:
+        if candidate not in preferred:
+            preferred.append(candidate)
+
+    for candidate in preferred:
+        if candidate in tried_dialects:
+            continue
+        if _dialect_is_available(
+            candidate,
+            has_dimensions=has_dimensions,
+            aspect_ratio=aspect_ratio,
+            image_size=image_size,
+        ):
+            return candidate
+    return None
+
+
+def _record_learned_third_party_size_dialect(
+    endpoint: str,
+    model: str,
+    dialect: str,
+) -> None:
+    if dialect not in _NEWAPI_SIZE_DIALECT_ORDER:
+        return
+    cache_key = _newapi_image_size_dialect_cache_key(endpoint, model)
+    _NEWAPI_IMAGE_SIZE_DIALECT_CACHE[cache_key] = dialect
+    try:
+        from novelvideo.model_gateway_settings import save_learned_image_size_dialect
+
+        save_learned_image_size_dialect(endpoint, model, dialect)
+    except Exception:
+        pass
+
+
 async def _call_newapi_image_api(
     *,
     api_key: str,
@@ -1709,6 +1939,7 @@ async def _call_newapi_image_api(
     context = _validate_egress_context(egress_context)
     direct_target_used = False
     direct_provider = ""
+    proxy_mode: str | None = None
     if context is None or not context.is_organization:
         from novelvideo.model_gateway_settings import (
             resolve_direct_media_gateway_target,
@@ -1718,6 +1949,7 @@ async def _call_newapi_image_api(
         if direct_target is not None:
             direct_target_used = True
             direct_provider = getattr(direct_target, "provider", "")
+            proxy_mode = getattr(direct_target, "proxy_mode", None)
             if direct_target.api_key:
                 api_key = direct_target.api_key
             if direct_target.base_url:
@@ -1875,6 +2107,16 @@ async def _call_newapi_image_api(
         image_config.get("model_params") or {},
     )
     payload = enforce_newapi_media_geometry_contract(payload, media_type="image")
+    third_party_size_enabled = False
+    active_size_dialect = ""
+    allow_size_negotiation = False
+    tried_size_dialects: set[str] = set()
+    added_aspect_ratio_field = False
+    explicit_size_from_schema = "size" in payload
+    resolved_width = int(payload["width"]) if isinstance(payload.get("width"), int) else None
+    resolved_height = int(payload["height"]) if isinstance(payload.get("height"), int) else None
+    has_dimensions = bool(resolved_width and resolved_height)
+
     if lingke_target:
         try:
             payload = _build_lingke_image_payload(
@@ -1891,11 +2133,28 @@ async def _call_newapi_image_api(
         direct_target_used=direct_target_used,
         is_organization=bool(context is not None and context.is_organization),
     ):
-        if "width" in payload and "height" in payload:
-            payload.setdefault("size", f"{payload['width']}x{payload['height']}")
+        third_party_size_enabled = True
+        if not explicit_size_from_schema:
+            active_size_dialect, allow_size_negotiation = (
+                _resolve_initial_third_party_size_dialect(
+                    endpoint=endpoint,
+                    model=model,
+                    request_schema=request_schema,
+                    aspect_ratio=aspect_ratio,
+                    has_dimensions=has_dimensions,
+                    image_size=image_size,
+                )
+            )
+            tried_size_dialects.add(active_size_dialect)
+            added_aspect_ratio_field = _apply_third_party_size_dialect(
+                payload,
+                dialect=active_size_dialect,
+                width=resolved_width,
+                height=resolved_height,
+                aspect_ratio=aspect_ratio,
+                image_size=image_size,
+            )
         elif image_size:
-            payload.setdefault("size", str(image_size).upper())
-        if image_size:
             payload.setdefault("resolution", str(image_size).upper())
 
     request_context = _newapi_safe_request_context(
@@ -1990,8 +2249,9 @@ async def _call_newapi_image_api(
             request_payload=_sanitize_newapi_payload_for_log(payload),
         )
 
-        async with httpx.AsyncClient(
+        async with build_httpx_async_client(
             timeout=NEWAPI_IMAGE_HTTP_TIMEOUT_SECONDS,
+            proxy_mode=proxy_mode,
             follow_redirects=True,
         ) as client:
             while True:
@@ -2043,7 +2303,64 @@ async def _call_newapi_image_api(
                             request_payload=_sanitize_newapi_payload_for_log(payload),
                         )
                         continue
+                    if (
+                        third_party_size_enabled
+                        and allow_size_negotiation
+                        and not lingke_target
+                        and not explicit_size_from_schema
+                    ):
+                        next_dialect = _next_third_party_size_dialect_on_rejection(
+                            status_code=exc.response.status_code,
+                            body=body,
+                            tried_dialects=tried_size_dialects,
+                            aspect_ratio=aspect_ratio,
+                            has_dimensions=has_dimensions,
+                            image_size=image_size,
+                        )
+                        if next_dialect is not None:
+                            logger.warning(
+                                "DramaClawAPI image relay rejected size dialect %s "
+                                "(status=%s, model=%s, endpoint=%s); retrying with %s",
+                                active_size_dialect,
+                                exc.response.status_code,
+                                model,
+                                endpoint,
+                                next_dialect,
+                            )
+                            active_size_dialect = next_dialect
+                            tried_size_dialects.add(next_dialect)
+                            added_aspect_ratio_field = _apply_third_party_size_dialect(
+                                payload,
+                                dialect=next_dialect,
+                                width=resolved_width,
+                                height=resolved_height,
+                                aspect_ratio=aspect_ratio,
+                                image_size=image_size,
+                                added_aspect_ratio_field=added_aspect_ratio_field,
+                            )
+                            request_context = _newapi_safe_request_context(
+                                endpoint=endpoint,
+                                request_path=request_path,
+                                model=model,
+                                payload=payload,
+                                prompt=prompt,
+                            )
+                            await update_current_model_call_log(
+                                request_payload=_sanitize_newapi_payload_for_log(payload),
+                            )
+                            continue
                     raise
+                if (
+                    third_party_size_enabled
+                    and allow_size_negotiation
+                    and active_size_dialect
+                    and len(tried_size_dialects) > 1
+                ):
+                    _record_learned_third_party_size_dialect(
+                        endpoint,
+                        model,
+                        active_size_dialect,
+                    )
                 break
             response_headers = getattr(response, "headers", {}) or {}
             provider_request_id = _newapi_request_id_from_headers(response_headers)
@@ -2103,6 +2420,7 @@ async def _call_newapi_image_api(
                     image_bytes = await _download_image_bytes_with_retry(
                         image_url,
                         label="Lingke",
+                        proxy_mode=proxy_mode,
                     )
                 await _confirm(
                     reservation_id,
@@ -2180,6 +2498,7 @@ async def _call_newapi_image_api(
                 image_bytes = await _download_image_bytes_with_retry(
                     image_url,
                     label="DramaClawAPI",
+                    proxy_mode=proxy_mode,
                 )
                 logger.info(
                     "DramaClawAPI image GET url done: bytes=%d",
@@ -2264,7 +2583,12 @@ async def _call_newapi_image_api(
         if is_fatal_billing_error(exc):
             raise
         error_context = _newapi_context_for_error(request_context)
-        detail = f"{type(exc).__name__}: {exc!r}; {error_context}"
+        transport_detail = format_transport_error(
+            exc,
+            url=f"{endpoint}{request_path}",
+            proxy_mode=proxy_mode,
+        )
+        detail = f"{transport_detail}; {error_context}"
         logger.warning("DramaClawAPI image request exception: %s", detail)
         return None, "", f"请求异常: {detail}"
 
@@ -2541,7 +2865,10 @@ async def _call_huimeng_image_api(
         if not image_url:
             return None, "", f"HuiMeng result missing image_url: {result}"
 
-        async with httpx.AsyncClient(timeout=180.0, follow_redirects=True) as http_client:
+        async with build_httpx_async_client(
+            timeout=180.0,
+            follow_redirects=True,
+        ) as http_client:
             response = await http_client.get(image_url)
         response.raise_for_status()
         validate_huimeng_media_download(

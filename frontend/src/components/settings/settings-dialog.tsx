@@ -4202,6 +4202,9 @@ function EmbeddingModelBlock({
             channelId={selectedChannelId}
             baseUrl={selectedChannel?.baseUrl || savedChannel?.baseUrl}
             apiKey={selectedChannel?.upstreamKey.trim() || undefined}
+            proxyMode={readChannelProxyMode(
+              selectedChannel?.settings ?? savedChannel?.settings,
+            )}
             newApiBaseUrl={newApiBaseUrl}
             database={database}
             value={upstreamModel}
@@ -4878,6 +4881,9 @@ function MediaModelsBlock({
                 channelId={selectedChannelId}
                 baseUrl={resolvedChannel?.baseUrl || savedChannel?.baseUrl}
                 apiKey={resolvedChannel?.upstreamKey.trim() || undefined}
+                proxyMode={readChannelProxyMode(
+                  resolvedChannel?.settings ?? savedChannel?.settings,
+                )}
                 newApiBaseUrl={newApiBaseUrl}
                 database={database}
                 value={entry?.upstreamModel ?? ""}
@@ -5309,6 +5315,9 @@ function LocalMediaModelEditor({
               channelId={channelId}
               baseUrl={activeChannel?.baseUrl || savedChannel?.baseUrl}
               apiKey={activeChannel?.upstreamKey.trim() || undefined}
+              proxyMode={readChannelProxyMode(
+                activeChannel?.settings ?? savedChannel?.settings,
+              )}
               newApiBaseUrl={newApiBaseUrl}
               database={database}
               value={upstreamModel}
@@ -6023,6 +6032,19 @@ function ProviderChannelRow({
   const upstreamPlaceholder = savedKeyPreview || "sk-...";
   const isComfyUI = provider === "comfyui";
   const hasComfyUIConfig = isComfyUI && savedChannel?.configured === true;
+  const channelProxyMode = readChannelProxyMode(
+    channel?.settings ?? savedChannel?.settings,
+  );
+  const formatProxyModeLabel = (mode: ChannelProxyMode) => {
+    switch (mode) {
+      case "direct":
+        return t("settings.modelConfig.featureModels.proxyModeDirect");
+      case "system":
+        return t("settings.modelConfig.featureModels.proxyModeSystem");
+      default:
+        return t("settings.modelConfig.featureModels.proxyModeInherit");
+    }
+  };
   useEffect(() => {
     if (!upstreamKeyValue) setRevealed(false);
   }, [upstreamKeyValue]);
@@ -6112,7 +6134,7 @@ function ProviderChannelRow({
 
   return (
     <div className="rounded-md border border-border/60 p-2.5">
-      <div className="grid gap-2 sm:grid-cols-[100px_130px_minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
+      <div className="grid gap-2 sm:grid-cols-[100px_130px_minmax(0,1fr)_auto] sm:items-end">
         <div>
           <Label className="justify-start text-[11px] font-normal text-muted-foreground">
             {t("settings.modelConfig.featureModels.channelProvider")}
@@ -6194,25 +6216,6 @@ function ProviderChannelRow({
             ) : null}
           </div>
         </div>
-        <div>
-          <Label className="justify-start text-[11px] font-normal text-muted-foreground">
-            {t("settings.modelConfig.featureModels.baseUrlOverride")}
-          </Label>
-          <Input
-            value={channel?.baseUrl ?? ""}
-            onChange={(e) =>
-              updateFeatureProviderChannel(channelId, {
-                baseUrl: e.target.value,
-              })
-            }
-            placeholder={
-              channelType?.defaultBaseUrl ||
-              t("settings.modelConfig.featureModels.baseUrlPlaceholder")
-            }
-            disabled={channelType?.supportsBaseUrlOverride === false}
-            className="mt-1.5 h-9 rounded-md border-input/80 focus-visible:border-ring/70 focus-visible:ring-1 focus-visible:ring-ring/30"
-          />
-        </div>
         <div className="flex flex-wrap items-center justify-end gap-1.5 sm:self-end">
           {!isComfyUI ? (
             <ChannelModelsButton
@@ -6224,6 +6227,7 @@ function ProviderChannelRow({
                 channelType?.defaultBaseUrl
               }
               apiKey={upstreamKeyValue.trim() || undefined}
+              proxyMode={channelProxyMode}
               newApiBaseUrl={newApiBaseUrl}
               database={database}
               disabled={
@@ -6278,6 +6282,66 @@ function ProviderChannelRow({
               <Trash2 className="size-4" />
             </Button>
           )}
+        </div>
+      </div>
+      <div className="mt-2 grid gap-2 sm:grid-cols-[minmax(0,1fr)_200px] sm:items-end">
+        <div>
+          <Label className="justify-start text-[11px] font-normal text-muted-foreground">
+            {t("settings.modelConfig.featureModels.baseUrlOverride")}
+          </Label>
+          <Input
+            value={channel?.baseUrl ?? ""}
+            onChange={(e) =>
+              updateFeatureProviderChannel(channelId, {
+                baseUrl: e.target.value,
+              })
+            }
+            placeholder={
+              channelType?.defaultBaseUrl ||
+              t("settings.modelConfig.featureModels.baseUrlPlaceholder")
+            }
+            disabled={channelType?.supportsBaseUrlOverride === false}
+            className="mt-1.5 h-9 rounded-md border-input/80 focus-visible:border-ring/70 focus-visible:ring-1 focus-visible:ring-ring/30"
+          />
+        </div>
+        <div>
+          <Label className="justify-start text-[11px] font-normal text-muted-foreground">
+            {t("settings.modelConfig.featureModels.proxyMode")}
+          </Label>
+          <Select
+            value={channelProxyMode}
+            onValueChange={(value) => {
+              if (!value) return;
+              updateFeatureProviderChannel(channelId, {
+                settings: withChannelProxyMode(
+                  channel?.settings ?? savedChannel?.settings ?? {},
+                  value,
+                ),
+              });
+            }}
+          >
+            <SelectTrigger
+              aria-label={t("settings.modelConfig.featureModels.proxyMode")}
+              className="mt-1.5 h-9 w-full rounded-md border-input/80 text-xs focus-visible:border-ring/70 focus-visible:ring-1 focus-visible:ring-ring/30"
+            >
+              <SelectValue>
+                {(value: string) =>
+                  formatProxyModeLabel((value as ChannelProxyMode) || "inherit")
+                }
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent alignItemWithTrigger={false}>
+              <SelectItem value="inherit">
+                {t("settings.modelConfig.featureModels.proxyModeInherit")}
+              </SelectItem>
+              <SelectItem value="direct">
+                {t("settings.modelConfig.featureModels.proxyModeDirect")}
+              </SelectItem>
+              <SelectItem value="system">
+                {t("settings.modelConfig.featureModels.proxyModeSystem")}
+              </SelectItem>
+            </SelectContent>
+          </Select>
         </div>
       </div>
       {isComfyUI ? (
@@ -6374,32 +6438,67 @@ function buildComfyUIWorkflowRoutes(
   }));
 }
 
+type ChannelProxyMode = "inherit" | "direct" | "system";
+
+function readChannelProxyMode(
+  settings: Record<string, unknown> | undefined | null,
+): ChannelProxyMode {
+  if (!settings || typeof settings !== "object") return "inherit";
+  const raw =
+    typeof settings.proxyMode === "string"
+      ? settings.proxyMode.trim().toLowerCase()
+      : typeof settings.proxy_mode === "string"
+        ? settings.proxy_mode.trim().toLowerCase()
+        : "";
+  if (raw === "direct" || raw === "system") return raw;
+  return "inherit";
+}
+
+function withChannelProxyMode(
+  settings: Record<string, unknown>,
+  mode: string,
+): Record<string, unknown> {
+  const next = { ...settings };
+  delete next.proxy_mode;
+  const normalized = mode.trim().toLowerCase();
+  if (normalized === "direct" || normalized === "system") {
+    next.proxyMode = normalized;
+  } else {
+    delete next.proxyMode;
+  }
+  return next;
+}
+
 function normalizeProviderChannelSettings(
   provider: string,
   settings: Record<string, unknown>,
 ): Record<string, unknown> {
-  if (provider !== "comfyui") return settings;
+  const baseSettings = withChannelProxyMode(
+    settings,
+    readChannelProxyMode(settings),
+  );
+  if (provider !== "comfyui") return baseSettings;
   const comfyui =
-    settings.comfyui &&
-    typeof settings.comfyui === "object" &&
-    !Array.isArray(settings.comfyui)
-      ? (settings.comfyui as Record<string, unknown>)
+    baseSettings.comfyui &&
+    typeof baseSettings.comfyui === "object" &&
+    !Array.isArray(baseSettings.comfyui)
+      ? (baseSettings.comfyui as Record<string, unknown>)
       : {};
-  if (Array.isArray(comfyui.workflow_routes)) return settings;
-  const workflows = readComfyUIWorkflows(settings);
+  if (Array.isArray(comfyui.workflow_routes)) return baseSettings;
+  const workflows = readComfyUIWorkflows(baseSettings);
   const workflowIds = Object.keys(workflows);
   const isLegacyH3Group =
     workflowIds.length > 1 &&
     workflowIds.every((id) => /^minimax[_-]h3(?:[_-]|$)/i.test(id));
-  if (workflowIds.length !== 1 && !isLegacyH3Group) return settings;
-  const model = readComfyUIModelName(settings);
-  if (!model) return settings;
+  if (workflowIds.length !== 1 && !isLegacyH3Group) return baseSettings;
+  const model = readComfyUIModelName(baseSettings);
+  if (!model) return baseSettings;
   const normalized = { ...comfyui };
   delete normalized.workflow_by_model;
   delete normalized.workflow;
   normalized.model_name = model;
   normalized.workflow_routes = buildComfyUIWorkflowRoutes(workflows);
-  return { ...settings, comfyui: normalized };
+  return { ...baseSettings, comfyui: normalized };
 }
 
 function ComfyUIWorkflowsEditor({
@@ -6789,6 +6888,9 @@ function FeatureModelCapabilitySection({
           channelId={bulkChannelId}
           baseUrl={bulkChannel?.baseUrl || savedBulkChannel?.baseUrl}
           apiKey={bulkChannel?.upstreamKey.trim() || undefined}
+          proxyMode={readChannelProxyMode(
+            bulkChannel?.settings ?? savedBulkChannel?.settings,
+          )}
           newApiBaseUrl={newApiBaseUrl}
           database={database}
           value={bulkModel}
@@ -7139,6 +7241,9 @@ function FeatureModelRow({
           channelId={channelId}
           baseUrl={resolvedChannel?.baseUrl || savedChannel?.baseUrl}
           apiKey={resolvedChannel?.upstreamKey.trim() || undefined}
+          proxyMode={readChannelProxyMode(
+            resolvedChannel?.settings ?? savedChannel?.settings,
+          )}
           newApiBaseUrl={newApiBaseUrl}
           database={database}
           value={model}

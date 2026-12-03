@@ -34,6 +34,7 @@ from novelvideo.ports import get_credit_quote, get_model_credentials, get_usage_
 from novelvideo.ports.usage import UsageMeter
 from novelvideo.project_context import ProjectContext
 from novelvideo.ports.registry import PortNotRegistered, get_port
+from novelvideo.shared.http_client import aiohttp_session_kwargs
 
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
 logger = logging.getLogger(__name__)
@@ -657,6 +658,7 @@ async def generate_voice_design(
             direct_target = candidate
 
     request_body = dict(body)
+    proxy_mode: str | None = None
     if direct_target is not None:
         if execution_mode == "test_replay" and not _is_loopback_gateway(
             direct_target.base_url
@@ -665,6 +667,7 @@ async def generate_voice_design(
         request_base_url = direct_target.base_url
         request_api_key = direct_target.api_key
         request_body["model"] = direct_target.upstream_model
+        proxy_mode = getattr(direct_target, "proxy_mode", None)
     else:
         try:
             credential = (
@@ -703,7 +706,10 @@ async def generate_voice_design(
         timeout = 360 if isinstance(model_config, PromptedSpeechConfig) else 90
         async with asyncio.timeout(timeout):
             async with aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=timeout)
+                **aiohttp_session_kwargs(
+                    proxy_mode=proxy_mode,
+                    timeout=aiohttp.ClientTimeout(total=timeout),
+                )
             ) as session:
                 async with session.post(
                     request_base_url.rstrip("/") + "/" + endpoint,

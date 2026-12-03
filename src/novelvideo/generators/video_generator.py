@@ -23,6 +23,11 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from novelvideo.shared.http_client import (
+    aiohttp_session_kwargs,
+    build_httpx_async_client,
+    format_transport_error,
+)
 from novelvideo.shared.provider_errors import (
     classify_provider_video_task_error,
     provider_video_error_code_from_text,
@@ -629,7 +634,7 @@ class SeedanceVideoGenerator(VideoGeneratorBase):
 
         for attempt in range(1, max_retries + 1):
             try:
-                async with httpx.AsyncClient(timeout=120) as client:
+                async with build_httpx_async_client(timeout=120) as client:
                     resp = await client.get(url)
                     if resp.status_code != 200:
                         print(
@@ -817,7 +822,7 @@ class SeedanceVideoGenerator(VideoGeneratorBase):
         }
 
         try:
-            async with httpx.AsyncClient(timeout=60) as client:
+            async with build_httpx_async_client(timeout=60) as client:
                 resp = await client.post(
                     f"{self.endpoint}/contents/generations/tasks",
                     json=request_body,
@@ -845,17 +850,18 @@ class SeedanceVideoGenerator(VideoGeneratorBase):
                 _record_request_accepted(task_id)
 
         except Exception as e:
-            log(f"任务提交异常: {e}")
+            detail = format_transport_error(e, url=f"{self.endpoint}/contents/generations/tasks")
+            log(f"任务提交异常: {detail}")
             return VideoGenResult(
                 status=VideoGenStatus.FAILED,
-                error=f"Submit exception: {e}",
+                error=f"Submit exception: {detail}",
             )
 
         # 2. 轮询结果
         progress(0.2)
         for poll_count in range(max_polls):
             try:
-                async with httpx.AsyncClient(timeout=30) as client:
+                async with build_httpx_async_client(timeout=30) as client:
                     resp = await client.get(
                         f"{self.endpoint}/contents/generations/tasks/{task_id}",
                         headers=headers,
@@ -1054,9 +1060,7 @@ class Seedance2VideoGenerator(VideoGeneratorBase):
     async def _download_video(self, url: str, output_path: str) -> bool:
         """下载视频文件。"""
         try:
-            import httpx
-
-            async with httpx.AsyncClient(timeout=120) as client:
+            async with build_httpx_async_client(timeout=120) as client:
                 resp = await client.get(url)
                 if resp.status_code != 200:
                     return False
@@ -1204,7 +1208,7 @@ class Seedance2VideoGenerator(VideoGeneratorBase):
         }
 
         try:
-            async with httpx.AsyncClient(timeout=60) as client:
+            async with build_httpx_async_client(timeout=60) as client:
                 resp = await client.post(
                     f"{self.endpoint}/contents/generations/tasks",
                     json=request_body,
@@ -1227,17 +1231,18 @@ class Seedance2VideoGenerator(VideoGeneratorBase):
                     )
                 log(f"任务已提交: {task_id}")
         except Exception as e:
-            log(f"任务提交异常: {e}")
+            detail = format_transport_error(e, url=f"{self.endpoint}/contents/generations/tasks")
+            log(f"任务提交异常: {detail}")
             return VideoGenResult(
                 status=VideoGenStatus.FAILED,
-                error=f"Submit exception: {e}",
+                error=f"Submit exception: {detail}",
             )
 
         # 轮询结果
         progress(0.2)
         for poll_count in range(max_polls):
             try:
-                async with httpx.AsyncClient(timeout=30) as client:
+                async with build_httpx_async_client(timeout=30) as client:
                     resp = await client.get(
                         f"{self.endpoint}/contents/generations/tasks/{task_id}",
                         headers=headers,
@@ -2150,6 +2155,7 @@ class NewApiVideoGenerator(VideoGeneratorBase):
         self.model = model or NEWAPI_VIDEO_MODEL
         self.request_model = self.model
         self.direct_provider = ""
+        self.proxy_mode: str | None = None
         if self.egress_context is None or not self.egress_context.is_organization:
             from novelvideo.model_gateway_settings import (
                 resolve_direct_media_gateway_target,
@@ -2158,6 +2164,7 @@ class NewApiVideoGenerator(VideoGeneratorBase):
             direct_target = resolve_direct_media_gateway_target(self.model, "video")
             if direct_target is not None:
                 self.direct_provider = str(getattr(direct_target, "provider", "") or "")
+                self.proxy_mode = getattr(direct_target, "proxy_mode", None)
                 if api_key is None and direct_target.api_key:
                     self.api_key = direct_target.api_key
                 if endpoint is None and direct_target.base_url:
@@ -2307,7 +2314,12 @@ class NewApiVideoGenerator(VideoGeneratorBase):
         *,
         headers: dict[str, str] | None = None,
     ) -> dict:
-        async with aiohttp.ClientSession(timeout=self._client_timeout()) as session:
+        async with aiohttp.ClientSession(
+            **aiohttp_session_kwargs(
+                proxy_mode=getattr(self, "proxy_mode", None),
+                timeout=self._client_timeout(),
+            )
+        ) as session:
             async with session.post(
                 url, json=payload, headers=headers or self.headers
             ) as resp:
@@ -2337,7 +2349,12 @@ class NewApiVideoGenerator(VideoGeneratorBase):
         *,
         headers: dict[str, str] | None = None,
     ) -> dict:
-        async with aiohttp.ClientSession(timeout=self._poll_timeout()) as session:
+        async with aiohttp.ClientSession(
+            **aiohttp_session_kwargs(
+                proxy_mode=getattr(self, "proxy_mode", None),
+                timeout=self._poll_timeout(),
+            )
+        ) as session:
             async with session.get(url, headers=headers or self.headers) as resp:
                 text = await resp.text()
                 if resp.status < 200 or resp.status >= 300:
@@ -4932,11 +4949,20 @@ class NewApiVideoGenerator(VideoGeneratorBase):
             await update_current_model_call_log(
                 error_message=type(exc).__name__,
             )
-            safe_exception_error = (
-                _safe_video_error_code(exc, "EGRESS_OPERATION_UNKNOWN")
-                if organization_request
-                else str(exc)
-            )
+            if organization_request:
+                safe_exception_error = _safe_video_error_code(
+                    exc, "EGRESS_OPERATION_UNKNOWN"
+                )
+            elif isinstance(
+                exc, (aiohttp.ClientError, asyncio.TimeoutError, TimeoutError, OSError)
+            ):
+                safe_exception_error = format_transport_error(
+                    exc,
+                    url=request_base_url,
+                    proxy_mode=getattr(self, "proxy_mode", None),
+                )
+            else:
+                safe_exception_error = str(exc)
             if (
                 organization_request
                 and operation_claim is not None

@@ -24,6 +24,7 @@ export function ChannelModelInput(props: ChannelModelInputProps) {
     channelId: props.channelId,
     baseUrl: props.baseUrl,
     apiKey: props.apiKey,
+    proxyMode: props.proxyMode,
     newApiBaseUrl: props.newApiBaseUrl,
     database: props.database,
   });
@@ -110,6 +111,7 @@ export function ChannelModelsButton(props: ChannelModelsInput & { disabled?: boo
     channelId: props.channelId,
     baseUrl: props.baseUrl,
     apiKey: props.apiKey,
+    proxyMode: props.proxyMode,
     newApiBaseUrl: props.newApiBaseUrl,
     database: props.database,
   });

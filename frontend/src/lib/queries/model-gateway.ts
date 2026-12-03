@@ -333,6 +333,7 @@ export interface ChannelModelsInput {
   channelId?: string;
   baseUrl?: string;
   apiKey?: string;
+  proxyMode?: string;
 }
 
 export interface ChannelModelsResult {
@@ -770,6 +771,7 @@ export function useChannelModels(input: ChannelModelsInput) {
       keyTag,
       (input.newApiBaseUrl ?? "").trim().replace(/\/v1\/?$/, ""),
       input.provider,
+      input.proxyMode ?? "",
     ],
     queryFn: ({ signal }) => {
       if (useDirectEndpoint) {
@@ -780,6 +782,7 @@ export function useChannelModels(input: ChannelModelsInput) {
               provider: input.provider,
               baseUrl: input.baseUrl,
               apiKey: input.apiKey,
+              ...(input.proxyMode ? { proxyMode: input.proxyMode } : {}),
             },
             signal,
             timeout: 60_000,

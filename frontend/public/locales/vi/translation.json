@@ -2592,7 +2592,15 @@
     "generationContentPolicyBlocked": "Loại lỗi: không vượt qua kiểm duyệt an toàn nội dung. Mô hình đã từ chối yêu cầu tạo này. Hãy điều chỉnh câu lệnh hoặc thay đầu vào rồi thử lại.",
     "processing": "Đang xử lý…",
     "gatewayErrors": {
-      "outputRetries": "Đầu ra có cấu trúc của mô hình không vượt qua kiểm tra sau nhiều lần thử lại (có thể do bị cắt ngắn hoặc sai định dạng). Vui lòng thử lại hoặc đổi mô hình văn bản ổn định hơn."
+      "authInvalid": "Gateway trả về 401: API Key không hợp lệ. Vui lòng kiểm tra hoặc thay Key trong Cài đặt → Mô hình & Kênh.",
+      "timeout": "Gateway quá thời gian phản hồi. Vui lòng thử lại sau hoặc đổi mô hình.",
+      "modelNotFound": "Gateway không có mô hình này. Vui lòng đổi mô hình văn bản trong Cài đặt.",
+      "viewDetails": "Xem chi tiết",
+      "goToSettings": "Đi tới Cài đặt",
+      "outputRetries": "Đầu ra có cấu trúc của mô hình không vượt qua kiểm tra sau nhiều lần thử lại (có thể do bị cắt ngắn hoặc sai định dạng). Vui lòng thử lại hoặc đổi mô hình văn bản ổn định hơn.",
+      "badGateway": "Gateway trả về 502 / dịch vụ nguồn tạm thời không khả dụng. Vui lòng thử lại sau hoặc đổi kênh/mô hình trong Cài đặt → Mô hình & Kênh.",
+      "proxyTls": "Không thể kết nối tới gateway qua proxy hệ thống (lỗi kết nối hoặc bắt tay TLS). Hãy kiểm tra proxy cục bộ hoặc đặt kênh này thành Trực tiếp (Không dùng proxy) trong Cài đặt → Mô hình & Kênh.",
+      "networkUnreachable": "Không thể kết nối tới gateway mô hình. Hãy kiểm tra địa chỉ gateway, mạng hoặc cài đặt proxy của kênh."
     }
   },
   "ingest": {
@@ -7254,6 +7262,10 @@
         "upstreamKey": "API Key phía nhà cung cấp",
         "baseUrlOverride": "Ghi đè Base URL",
         "baseUrlPlaceholder": "Thường để trống; sẽ dùng preset của nhà cung cấp",
+        "proxyMode": "Proxy mạng",
+        "proxyModeInherit": "Mặc định (Theo proxy hệ thống)",
+        "proxyModeDirect": "Trực tiếp (Bỏ qua proxy)",
+        "proxyModeSystem": "Bắt buộc dùng proxy hệ thống",
         "removeChannel": "Xoá kênh",
         "noChannelsHint": "Chưa thêm kênh nhà cung cấp nào. Hãy thêm kênh trước, rồi chọn kênh đó cho model theo tính năng.",
         "noChannels": "Hãy thêm một kênh nhà cung cấp trước.",

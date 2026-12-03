@@ -34,6 +34,14 @@ from novelvideo.official_media_catalog_schema import (
     catalog_version as _catalog_version,
     validate_official_media_catalog as _validate_official_media_catalog,
 )
+from novelvideo.shared.http_client import (
+    PROXY_MODE_INHERIT,
+    build_httpx_client,
+    channel_proxy_mode,
+    format_transport_error,
+    normalize_channel_settings_proxy_mode,
+    normalize_proxy_mode,
+)
 from novelvideo.shared.runtime_env import uses_local_ce_runtime
 from novelvideo.sqlite_pragmas import configure_sqlite_connection
 
@@ -93,6 +101,9 @@ _OFFICIAL_MEDIA_CATALOG_WRITE_LOCK = threading.Lock()
 CUSTOM_GATEWAY_DIRECT_MODE_KEY = "custom_gateway_direct_mode"
 CUSTOM_FEATURE_MODEL_MAPPINGS_KEY = "custom_newapi_feature_model_mappings"
 CUSTOM_MEDIA_MODELS_REPLACE_CATALOG_KEY = "custom_newapi_media_models_replace_catalog"
+CUSTOM_IMAGE_SIZE_DIALECTS_KEY = "custom_newapi_image_size_dialects"
+_VALID_IMAGE_SIZE_DIALECTS = frozenset({"dimensions", "aspect_ratio", "resolution"})
+_MAX_LEARNED_IMAGE_SIZE_DIALECTS = 256
 
 FEATURE_ENV_TO_ID: dict[str, str] = {
     "HERMES": "HERMES",
@@ -239,6 +250,7 @@ class EffectiveLlmConfig:
     is_brainclaw: bool
     provider: str = ""
     channel_id: str = ""
+    proxy_mode: str = PROXY_MODE_INHERIT
 
 
 @dataclass(frozen=True)
@@ -250,6 +262,7 @@ class DirectMediaGatewayTarget:
     provider: str = ""
     channel_id: str = ""
     mapping: dict[str, Any] = field(default_factory=dict)
+    proxy_mode: str = PROXY_MODE_INHERIT
 
 
 @dataclass(frozen=True)
@@ -758,7 +771,7 @@ def _decode_provider_channels(value: str | None) -> list[dict[str, Any]]:
                 "upstreamKey": str(item.get("upstreamKey") or "").strip(),
                 "baseUrl": str(item.get("baseUrl") or "").strip().rstrip("/"),
                 "priority": int(item.get("priority") or 0),
-                "settings": (
+                "settings": normalize_channel_settings_proxy_mode(
                     item.get("settings")
                     if isinstance(item.get("settings"), dict)
                     else {}
@@ -1033,7 +1046,9 @@ def save_newapi_provider_channels(
             previous.get("priority", 0) if raw_priority is None else raw_priority
         )
         raw_settings = item.get("settings", previous.get("settings", {}))
-        channel_settings = raw_settings if isinstance(raw_settings, dict) else {}
+        channel_settings = normalize_channel_settings_proxy_mode(
+            raw_settings if isinstance(raw_settings, dict) else {}
+        )
         if provider == "comfyui":
             if not base_url:
                 raise ValueError("baseUrl is required for provider comfyui")
@@ -1666,6 +1681,100 @@ def build_feature_model_mappings_status() -> dict[str, dict[str, str]]:
     return get_feature_model_mappings()
 
 
+def _image_size_dialect_storage_key(endpoint: str, model: str) -> str:
+    from urllib.parse import urlparse
+
+    parsed = urlparse(str(endpoint or "").strip())
+    host = (parsed.hostname or str(endpoint or "").strip()).strip().lower()
+    model_key = str(model or "").strip().lower()
+    if not host or not model_key:
+        return ""
+    return f"{host}|{model_key}"
+
+
+def get_learned_image_size_dialect(endpoint: str, model: str) -> str:
+    """Return persisted third-party image ``size`` dialect for ``(endpoint, model)``."""
+    if not _uses_ce_gateway_settings():
+        return ""
+    storage_key = _image_size_dialect_storage_key(endpoint, model)
+    if not storage_key:
+        return ""
+    try:
+        raw = get_model_gateway_settings().get(CUSTOM_IMAGE_SIZE_DIALECTS_KEY)
+        if not raw:
+            return ""
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            return ""
+        value = str(parsed.get(storage_key) or "").strip().lower()
+        return value if value in _VALID_IMAGE_SIZE_DIALECTS else ""
+    except Exception:
+        return ""
+
+
+def save_learned_image_size_dialect(endpoint: str, model: str, dialect: str) -> None:
+    """Persist a successfully negotiated third-party image ``size`` dialect in CE."""
+    if not _uses_ce_gateway_settings():
+        return
+    clean_dialect = str(dialect or "").strip().lower()
+    if clean_dialect not in _VALID_IMAGE_SIZE_DIALECTS:
+        return
+    storage_key = _image_size_dialect_storage_key(endpoint, model)
+    if not storage_key:
+        return
+    try:
+        raw = get_model_gateway_settings().get(CUSTOM_IMAGE_SIZE_DIALECTS_KEY)
+        parsed = json.loads(raw) if raw else {}
+        mapping = (
+            {
+                str(k): str(v)
+                for k, v in parsed.items()
+                if isinstance(k, str) and str(v) in _VALID_IMAGE_SIZE_DIALECTS
+            }
+            if isinstance(parsed, dict)
+            else {}
+        )
+        if mapping.get(storage_key) == clean_dialect:
+            return
+        mapping.pop(storage_key, None)
+        mapping[storage_key] = clean_dialect
+        while len(mapping) > _MAX_LEARNED_IMAGE_SIZE_DIALECTS:
+            mapping.pop(next(iter(mapping)))
+        _write_many(
+            {
+                CUSTOM_IMAGE_SIZE_DIALECTS_KEY: json.dumps(
+                    mapping,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+            }
+        )
+    except Exception:
+        return
+
+
+def resolve_channel_proxy_mode(
+    *,
+    channel_id: str = "",
+    provider: str = "",
+) -> str:
+    """Return normalized ``proxyMode`` for the matching provider channel."""
+    if not _uses_ce_gateway_settings():
+        return PROXY_MODE_INHERIT
+    channels = get_newapi_provider_channels()
+    wanted_id = str(channel_id or "").strip().lower()
+    wanted_provider = str(provider or "").strip().lower()
+    if wanted_id:
+        for channel in channels:
+            if channel["id"] == wanted_id:
+                return channel_proxy_mode(channel)
+    if wanted_provider:
+        for channel in channels:
+            if channel["provider"] == wanted_provider:
+                return channel_proxy_mode(channel)
+    return PROXY_MODE_INHERIT
+
+
 def resolve_channel_credentials(
     *,
     channel_id: str = "",
@@ -1875,6 +1984,10 @@ def resolve_direct_media_gateway_target(
         provider=provider,
         channel_id=channel_id,
         mapping=dict(matched_item),
+        proxy_mode=resolve_channel_proxy_mode(
+            channel_id=channel_id,
+            provider=provider,
+        ),
     )
 
 
@@ -1894,10 +2007,11 @@ def fetch_direct_channel_models(
     provider: str = "",
     base_url: str = "",
     api_key: str = "",
+    proxy_mode: str | None = None,
     timeout_seconds: float = 15.0,
 ) -> list[str]:
     """Fetch ``GET /models`` directly from an upstream provider/relay channel."""
-    saved_base, saved_key, _cid, resolved_provider = resolve_channel_credentials(
+    saved_base, saved_key, saved_cid, resolved_provider = resolve_channel_credentials(
         channel_id=channel_id,
         provider=provider,
     )
@@ -1907,9 +2021,18 @@ def fetch_direct_channel_models(
         provider=effective_provider,
     )
     effective_key = normalize_api_key(api_key) or normalize_api_key(saved_key)
+    effective_proxy_mode = (
+        normalize_proxy_mode(proxy_mode)
+        if proxy_mode is not None
+        else resolve_channel_proxy_mode(
+            channel_id=channel_id or saved_cid,
+            provider=effective_provider,
+        )
+    )
     return _fetch_openai_compatible_models(
         effective_base,
         effective_key,
+        proxy_mode=effective_proxy_mode,
         timeout_seconds=timeout_seconds,
     )
 
@@ -2183,6 +2306,10 @@ def get_effective_llm_config(
                     is_brainclaw=False,
                     provider=ch_provider,
                     channel_id=ch_id,
+                    proxy_mode=resolve_channel_proxy_mode(
+                        channel_id=ch_id,
+                        provider=ch_provider,
+                    ),
                 )
         fb_base, fb_key, fb_model, fb_id, fb_provider = (
             resolve_direct_llm_channel_fallback(prefer_feature=feature_id)
@@ -2196,6 +2323,10 @@ def get_effective_llm_config(
             is_brainclaw=False,
             provider=fb_provider,
             channel_id=fb_id,
+            proxy_mode=resolve_channel_proxy_mode(
+                channel_id=fb_id,
+                provider=fb_provider,
+            ),
         )
     custom = get_ce_newapi_config_for_mode(MODE_CUSTOM)
     return EffectiveLlmConfig(
@@ -2241,6 +2372,7 @@ def _fetch_openai_compatible_models(
     base_url: str,
     api_key: str,
     *,
+    proxy_mode: str | None = None,
     timeout_seconds: float = 15.0,
 ) -> list[str]:
     import httpx
@@ -2252,7 +2384,7 @@ def _fetch_openai_compatible_models(
         raise ValueError("网关密钥为空，请先填写网关密钥")
     url = f"{base}/models"
     try:
-        with httpx.Client(timeout=timeout_seconds) as client:
+        with build_httpx_client(timeout=timeout_seconds, proxy_mode=proxy_mode) as client:
             response = client.get(
                 url,
                 headers={"Authorization": f"Bearer {api_key}"},
@@ -2260,12 +2392,14 @@ def _fetch_openai_compatible_models(
     except httpx.TimeoutException as exc:
         raise ValueError(f"连接网关超时（{base}），请检查地址是否可达") from exc
     except httpx.HTTPError as exc:
-        raise ValueError(f"连接网关失败（{base}）：{exc}") from exc
+        detail = format_transport_error(exc, url=url, proxy_mode=proxy_mode)
+        raise ValueError(f"连接网关失败（{base}）：{detail}") from exc
     except Exception as exc:
         # e.g. httpx.InvalidURL from a malformed proxy env at Client
         # construction: still a "cannot reach the gateway" failure, and the
         # save-time probe is best-effort, so report it instead of raising.
-        raise ValueError(f"连接网关失败（{base}）：{exc}") from exc
+        detail = format_transport_error(exc, url=url, proxy_mode=proxy_mode)
+        raise ValueError(f"连接网关失败（{base}）：{detail}") from exc
     if response.status_code == 401:
         raise ValueError("网关拒绝了该密钥（401），请检查密钥是否正确")
     if response.status_code == 403:
@@ -2290,20 +2424,19 @@ def fetch_gateway_text_models(
     base_url: str,
     api_key: str,
     *,
+    proxy_mode: str | None = None,
     timeout_seconds: float = 15.0,
 ) -> list[str]:
     """List the model ids a gateway serves, via its OpenAI-compatible list.
 
-    Uses a dedicated client. It honours the process proxy settings (the
-    default), so it reaches the internet the same way the rest of the app
-    does — a VM or desktop behind a proxy needs that proxy to reach the
-    gateway. Raises ``ValueError`` with a plain-language reason when the
-    gateway cannot be reached, the key is rejected, or the response is not
-    a model list.
+    Uses a dedicated client configured by the unified HTTP proxy policy. Raises
+    ``ValueError`` with a plain-language reason when the gateway cannot be
+    reached, the key is rejected, or the response is not a model list.
     """
     return _fetch_openai_compatible_models(
         normalize_relay_base_url(base_url),
         api_key,
+        proxy_mode=proxy_mode,
         timeout_seconds=timeout_seconds,
     )
 
@@ -2340,6 +2473,7 @@ def probe_model_gateway(
     api_key: str,
     *,
     model: str = "",
+    proxy_mode: str | None = None,
     timeout_seconds: float = GATEWAY_PROBE_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """Probe a saved gateway with a cheap auth-only call.
@@ -2359,10 +2493,11 @@ def probe_model_gateway(
             "model": None,
             "message": "未配置模型网关，请先在设置中配置网关",
         }
+    probe_url = f"{base}/models"
     try:
-        with httpx.Client(timeout=timeout_seconds) as client:
+        with build_httpx_client(timeout=timeout_seconds, proxy_mode=proxy_mode) as client:
             response = client.get(
-                f"{base}/models",
+                probe_url,
                 headers={"Authorization": f"Bearer {api_key}"},
             )
     except httpx.TimeoutException:
@@ -2372,19 +2507,21 @@ def probe_model_gateway(
             "message": f"连接网关超时（{base}），请检查网络与地址",
         }
     except httpx.HTTPError as exc:
+        detail = format_transport_error(exc, url=probe_url, proxy_mode=proxy_mode)
         return {
             "status": "unreachable",
             "model": None,
-            "message": f"无法连接网关（{base}）：{exc}",
+            "message": f"无法连接网关（{base}）：{detail}",
         }
     except Exception as exc:
         # Client construction itself can fail (e.g. httpx.InvalidURL from a
         # malformed proxy env). The probe never raises: any such failure is
         # "unreachable" with the reason attached.
+        detail = format_transport_error(exc, url=probe_url, proxy_mode=proxy_mode)
         return {
             "status": "unreachable",
             "model": None,
-            "message": f"无法连接网关（{base}）：{exc}",
+            "message": f"无法连接网关（{base}）：{detail}",
         }
     if response.status_code in (401, 403):
         return {

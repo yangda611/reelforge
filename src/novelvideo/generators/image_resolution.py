@@ -166,6 +166,7 @@ def _build_request_schema_from_config(
     raw_req = config.get("request") if isinstance(config.get("request"), dict) else {}
     parameters = raw_req.get("parameters") if isinstance(raw_req.get("parameters"), list) else []
     omit_paths = raw_req.get("omitPaths") if isinstance(raw_req.get("omitPaths"), list) else []
+    size_format = str(raw_req.get("sizeFormat") or "").strip().lower()
     min_pixels = config.get("minPixels")
     lowered_model = str(model or "").strip().lower()
     already_supports_quality = (
@@ -173,7 +174,13 @@ def _build_request_schema_from_config(
         or "gpt-image" in lowered_model
     )
     needs_quality_flag = bool(config.get("qualityOptions")) and not already_supports_quality
-    if not parameters and not omit_paths and min_pixels is None and not needs_quality_flag:
+    if (
+        not parameters
+        and not omit_paths
+        and not size_format
+        and min_pixels is None
+        and not needs_quality_flag
+    ):
         return {}
     schema = dict(raw_req)
     if config.get("qualityOptions"):

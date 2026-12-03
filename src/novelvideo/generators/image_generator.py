@@ -30,6 +30,7 @@ from novelvideo.shared.billing_errors import (
     is_fatal_billing_error,
     is_insufficient_credits_error,
 )
+from novelvideo.shared.http_client import build_httpx_async_client
 
 
 def _provider_request_id_from_response(response: httpx.Response, result: dict[str, Any]) -> str:
@@ -393,7 +394,7 @@ class VolcengineImageGenerator:
                 source="seedream_image_api",
             )
             # 发送请求
-            async with httpx.AsyncClient(timeout=120.0) as client:
+            async with build_httpx_async_client(timeout=120.0) as client:
                 headers = {
                     "Content-Type": "application/json",
                     "Authorization": f"Bearer {self.api_key}",
@@ -550,7 +551,7 @@ class VolcengineImageGenerator:
             )
 
             # 发送请求
-            async with httpx.AsyncClient(timeout=120.0) as client:
+            async with build_httpx_async_client(timeout=120.0) as client:
                 headers = {
                     "Content-Type": "application/json",
                     "Authorization": f"Bearer {self.api_key}",
@@ -748,7 +749,7 @@ class VolcengineImageGenerator:
             )
 
             # 发送请求
-            async with httpx.AsyncClient(timeout=120.0) as client:
+            async with build_httpx_async_client(timeout=120.0) as client:
                 headers = {
                     "Content-Type": "application/json",
                     "Authorization": f"Bearer {self.api_key}",
@@ -874,7 +875,7 @@ class VolcengineImageGenerator:
                 source="seededit_image_api",
             )
 
-            async with httpx.AsyncClient(timeout=180.0) as client:
+            async with build_httpx_async_client(timeout=180.0) as client:
                 headers = {
                     "Content-Type": "application/json",
                     "Authorization": f"Bearer {self.api_key}",

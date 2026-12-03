@@ -39,6 +39,40 @@ describe("classifyGatewayError", () => {
     );
   });
 
+  it("classifies Cloudflare 502 and HTML 503 pages as bad_gateway", () => {
+    expect(
+      classifyGatewayError(
+        "HTTP 502: body=<!DOCTYPE html><title>zeroshell.top | 502: Bad gateway</title>",
+      ).kind,
+    ).toBe("bad_gateway");
+    expect(
+      classifyGatewayError(
+        "HTTP 503: body=<!DOCTYPE html><div id='cf-error-details'>503</div>",
+      ).kind,
+    ).toBe("bad_gateway");
+  });
+
+  it("classifies proxy TLS failures and network unreachable errors", () => {
+    expect(
+      classifyGatewayError(
+        "请求异常: ConnectError: EndOfStream -> SSLEOFError: [SSL: UNEXPECTED_EOF_WHILE_READING] (via_proxy=system); model=doubao-seedream-5-5",
+      ).kind,
+    ).toBe("proxy_tls");
+    expect(
+      classifyGatewayError(
+        "请求异常: ConnectError: EndOfStream -> SSLEOFError: [SSL: UNEXPECTED_EOF_WHILE_READING] (via_proxy=direct)",
+      ).kind,
+    ).toBe("network_unreachable");
+    expect(
+      classifyGatewayError(
+        "请求异常: ConnectError: ConnectionRefusedError (via_proxy=direct)",
+      ).kind,
+    ).toBe("network_unreachable");
+    expect(
+      classifyGatewayError("无法连接网关（https://api.example.com/v1）：ConnectError").kind,
+    ).toBe("network_unreachable");
+  });
+
   it("classifies 429 as rate_limit, output retries as output_retries, and unknown text as unknown", () => {
     expect(classifyGatewayError("status_code: 429, body: too many requests").kind).toBe(
       "rate_limit",
@@ -66,6 +100,21 @@ describe("gatewayErrorHumanMessage", () => {
     expect(gatewayErrorHumanMessage("Exceeded maximum output retries (3)", t)).toBe(
       "common.gatewayErrors.outputRetries",
     );
+    expect(
+      gatewayErrorHumanMessage(
+        "HTTP 502: body=<!DOCTYPE html><title>zeroshell.top | 502: Bad gateway</title>",
+        t,
+      ),
+    ).toBe("common.gatewayErrors.badGateway");
+    expect(
+      gatewayErrorHumanMessage(
+        "请求异常: ConnectError: EndOfStream -> SSLEOFError (via_proxy=system)",
+        t,
+      ),
+    ).toBe("common.gatewayErrors.proxyTls");
+    expect(
+      gatewayErrorHumanMessage("请求异常: ConnectError: ConnectionRefusedError", t),
+    ).toBe("common.gatewayErrors.networkUnreachable");
     expect(gatewayErrorHumanMessage("unrelated failure", t)).toBeNull();
   });
 });

@@ -230,6 +230,7 @@ def _resolve_text_gateway_route(
             is_brainclaw=False,
             provider=direct_blockout.provider,
             channel_id=direct_blockout.channel_id,
+            proxy_mode=direct_blockout.proxy_mode,
         )
         return direct_llm, direct_blockout.upstream_model
 
@@ -370,37 +371,27 @@ def _get_newapi_text_model_profile(model_name: str, *, provider: str = ""):
 def _newapi_text_http_client_factory(
     *,
     timeout_seconds: float,
+    proxy_mode: str | None = None,
 ) -> Any:
-    trust_env = _env_bool("NEWAPI_TEXT_TRUST_ENV", True)
+    from novelvideo.shared.http_client import build_httpx_async_client
 
     def factory():
-        import httpx
-
         from novelvideo.brainclaw_control_context_transport import (
             sign_brainclaw_control_context,
         )
         from novelvideo.brainclaw_outcome_runtime import capture_brainclaw_receipt
 
-        resolved_timeout = (
-            httpx.Timeout(
-                float(timeout_seconds),
-                connect=min(30.0, float(timeout_seconds)),
-            )
-            if isinstance(timeout_seconds, (int, float))
-            else timeout_seconds
-        )
-        kwargs: dict[str, Any] = {
-            "timeout": resolved_timeout,
+        return build_httpx_async_client(
+            timeout=timeout_seconds,
+            proxy_mode=proxy_mode,
+            env_var="NEWAPI_TEXT_TRUST_ENV",
             # The request hook signs the serialised body; it is the last point
             # where the exact bytes BrainClaw will digest are still visible.
-            "event_hooks": {
+            event_hooks={
                 "request": [sign_brainclaw_control_context],
                 "response": [capture_brainclaw_receipt],
             },
-        }
-        if not trust_env:
-            kwargs["trust_env"] = False
-        return httpx.AsyncClient(**kwargs)
+        )
 
     return factory
 
@@ -411,15 +402,22 @@ def _newapi_text_openai_provider(
     base_url: str,
     timeout_seconds: float,
     default_headers: dict[str, str] | None = None,
+    proxy_mode: str | None = None,
 ):
     from openai import AsyncOpenAI
     from pydantic_ai.providers.openai import OpenAIProvider
 
     class _LifecycleManagedOpenAIProvider(OpenAIProvider):
         def __init__(self) -> None:
-            http_client_factory = _newapi_text_http_client_factory(
-                timeout_seconds=timeout_seconds,
-            )
+            if proxy_mode and proxy_mode != "inherit":
+                http_client_factory = _newapi_text_http_client_factory(
+                    timeout_seconds=timeout_seconds,
+                    proxy_mode=proxy_mode,
+                )
+            else:
+                http_client_factory = _newapi_text_http_client_factory(
+                    timeout_seconds=timeout_seconds,
+                )
             http_client = http_client_factory()
             super().__init__(
                 openai_client=AsyncOpenAI(
@@ -487,6 +485,7 @@ def _newapi_text_openai_model(
     profile: Any,
     default_headers: dict[str, str] | None = None,
     model_env: str | None = None,
+    proxy_mode: str | None = None,
 ):
     from contextlib import asynccontextmanager
 
@@ -738,6 +737,7 @@ def _newapi_text_openai_model(
             base_url=base_url,
             timeout_seconds=timeout_seconds,
             default_headers=default_headers,
+            proxy_mode=proxy_mode,
         ),
         profile=profile,
     )
@@ -817,6 +817,7 @@ def get_newapi_text_pydantic_model(
         profile=profile,
         default_headers=default_headers,
         model_env=model_env,
+        proxy_mode=getattr(llm_config, "proxy_mode", None),
     )
 
 

@@ -25,6 +25,10 @@ from novelvideo.egress_context import (
     TrustedEgressContext,
     ambient_organization_egress_context,
 )
+from novelvideo.shared.http_client import (
+    build_httpx_async_client,
+    format_transport_error,
+)
 from novelvideo.generators.tts_generator import (
     claim_audio_operation,
     complete_audio_operation,
@@ -847,6 +851,7 @@ async def _write_newapi_audio_speech(
     lease = None
     if egress_context is not None and type(egress_context) is not TrustedEgressContext:
         raise RuntimeError("ORG_EGRESS_DENIED")
+    proxy_mode: str | None = None
     if egress_context is None:
         egress_context = ambient_organization_egress_context()
     if egress_context is not None and egress_context.is_organization:
@@ -889,6 +894,7 @@ async def _write_newapi_audio_speech(
             key = direct_target.api_key
             resolved_base_url = direct_target.base_url
             model = direct_target.upstream_model
+            proxy_mode = getattr(direct_target, "proxy_mode", None)
         else:
             key, resolved_base_url = get_newapi_runtime_credentials(
                 api_key_override=api_key,
@@ -917,8 +923,10 @@ async def _write_newapi_audio_speech(
     response_log_payload: dict[str, Any] = {}
     try:
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        async with httpx.AsyncClient(
-            timeout=timeout_seconds, follow_redirects=True
+        async with build_httpx_async_client(
+            timeout=timeout_seconds,
+            proxy_mode=proxy_mode,
+            follow_redirects=True,
         ) as client:
             endpoint = _newapi_audio_endpoint(resolved_base_url)
             transport_started = True
@@ -948,8 +956,11 @@ async def _write_newapi_audio_speech(
                     if attempt < max_attempts - 1:
                         await asyncio.sleep(2**attempt)
                         continue
+                    detail = format_transport_error(
+                        exc, url=endpoint, proxy_mode=proxy_mode
+                    )
                     raise RuntimeError(
-                        f"NewAPI audio request failed after {max_attempts} attempts: {exc}"
+                        f"NewAPI audio request failed after {max_attempts} attempts: {detail}"
                     ) from exc
             if response is None:
                 raise RuntimeError("NewAPI audio request failed without a response")

@@ -2696,7 +2696,10 @@
       "modelNotFound": "网关没有该模型，请在设置中更换文本模型。",
       "viewDetails": "查看详情",
       "goToSettings": "去设置",
-      "outputRetries": "模型结构化输出多次校验未通过（可能因输出过长被截断或模型未按约定格式返回），请重试或更换更稳定的文本模型。"
+      "outputRetries": "模型结构化输出多次校验未通过（可能因输出过长被截断或模型未按约定格式返回），请重试或更换更稳定的文本模型。",
+      "badGateway": "模型网关返回 502/上游服务暂时不可用（中转站源站或上游渠道异常），请稍后重试或在 设置 → 模型与渠道 中切换模型/渠道。",
+      "proxyTls": "无法连接模型网关（经系统代理建立连接或 TLS 握手失败）。请检查本地代理，或在 设置 → 模型与渠道 中将该渠道设为「直连（不使用系统代理）」。",
+      "networkUnreachable": "无法连接到模型网关，请检查网关地址、网络连接或渠道代理设置。"
     },
     "refreshed": "内容已刷新",
     "save": "保存",
@@ -7686,6 +7689,10 @@
         "upstreamKey": "上游 API Key",
         "baseUrlOverride": "Base URL 覆盖",
         "baseUrlPlaceholder": "通常不填，使用渠道预设",
+        "proxyMode": "网络代理",
+        "proxyModeInherit": "默认（跟随系统代理）",
+        "proxyModeDirect": "直连（不使用系统代理）",
+        "proxyModeSystem": "强制走系统代理",
         "removeChannel": "删除渠道",
         "noChannelsHint": "还没有添加供应商渠道。先新增一个渠道，再为功能选择该渠道。",
         "noChannels": "请先添加供应商渠道。",
