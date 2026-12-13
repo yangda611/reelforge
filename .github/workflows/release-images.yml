@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "要构建的 release tag(如 v1.0.2)"
+        description: "要构建的 release tag(如 v2.1.1)"
         required: true
         type: string
       push_latest:
@@ -20,65 +20,238 @@ permissions:
 # release 事件取 tag 名(github.ref_name),手动触发取输入的 tag。
 env:
   RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  API_IMAGE: reelforge/reelforge
+  WEB_IMAGE: reelforge/reelforge-frontend
 
 jobs:
-  backend:
+  # OPS-13: 先锁定单次发布对应的精确 commit SHA 与语义化版本号，确保 backend 与
+  # frontend 双镜像严格基于同一 commit 构建，杜绝 tag 漂移或双边版本失配。
+  prepare:
     runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.resolve.outputs.commit }}
+      version: ${{ steps.resolve.outputs.version }}
+      push_latest: ${{ steps.resolve.outputs.push_latest }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.RELEASE_TAG }}
+      - id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${RELEASE_TAG}"
+          if [[ ! "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            echo "Invalid release tag '${tag}': expected vX.Y.Z (optional semver prerelease)." >&2
+            exit 1
+          fi
+          version="${BASH_REMATCH[1]}"
+          commit="$(git rev-parse HEAD)"
+          if [[ "${GITHUB_EVENT_NAME}" == "release" ]]; then
+            if [[ "${{ github.event.release.prerelease }}" == "true" || "$version" == *-* ]]; then
+              push_latest="false"
+            else
+              push_latest="true"
+            fi
+          else
+            if [[ "${{ inputs.push_latest }}" == "true" ]]; then
+              push_latest="true"
+            else
+              push_latest="false"
+            fi
+          fi
+          echo "commit=${commit}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "push_latest=${push_latest}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag=${tag} version=${version} commit=${commit} push_latest=${push_latest}"
+
+  backend:
+    needs: prepare
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: claymorelab/dramaclaw
-          # release: latest=auto(prerelease 不推 latest);手动触发由 push_latest 决定,
-          # 默认 false —— 重建历史版本时避免把 latest 回退到旧版。
-          tags: |
-            type=semver,pattern={{version}},value=${{ env.RELEASE_TAG }}
-          flavor: |
-            latest=${{ github.event_name == 'release' && 'auto' || (inputs.push_latest && 'true' || 'false') }}
-      - uses: docker/build-push-action@v6
+      # 仅按 digest 推送多架构索引，暂不挂正式版本/latest 标签；待双镜像全部通过
+      # 同 commit + 双架构 + digest 成对门禁后再统一发布标签，避免半套发版。
+      - id: build
+        uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          labels: |
+            org.opencontainers.image.title=ReelForge CE API
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.commit }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
+          outputs: type=image,name=docker.io/${{ env.API_IMAGE }},push-by-digest=true,name-canonical=true,push=true
 
   frontend:
+    needs: prepare
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.RELEASE_TAG }}
+          ref: ${{ needs.prepare.outputs.commit }}
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: claymorelab/dramaclaw-frontend
-          tags: |
-            type=semver,pattern={{version}},value=${{ env.RELEASE_TAG }}
-          flavor: |
-            latest=${{ github.event_name == 'release' && 'auto' || (inputs.push_latest && 'true' || 'false') }}
-      - uses: docker/build-push-action@v6
+      - id: build
+        uses: docker/build-push-action@v6
         with:
           context: frontend
           file: frontend/Dockerfile
           platforms: linux/amd64,linux/arm64
-          push: true
           build-args: |
             VITE_APP_VERSION=${{ env.RELEASE_TAG }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          labels: |
+            org.opencontainers.image.title=ReelForge CE Frontend
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.commit }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
+          outputs: type=image,name=docker.io/${{ env.WEB_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+
+  # OPS-03 + OPS-13: 成对校验双镜像（同 commit、linux/amd64 + linux/arm64、合法 digest），
+  # 全部通过后再把 reelforge/reelforge 与 reelforge/reelforge-frontend 的发布标签成对挂出。
+  verify-and-publish:
+    needs: [prepare, backend, frontend]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Verify paired multi-arch manifests, digests, and commit revision
+        env:
+          EXPECTED_COMMIT: ${{ needs.prepare.outputs.commit }}
+          EXPECTED_VERSION: ${{ needs.prepare.outputs.version }}
+          API_DIGEST: ${{ needs.backend.outputs.digest }}
+          WEB_DIGEST: ${{ needs.frontend.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          digest_re = re.compile(r"^sha256:[0-9a-f]{64}$")
+          expected_commit = os.environ["EXPECTED_COMMIT"]
+          expected_version = os.environ["EXPECTED_VERSION"]
+          required_platforms = {("linux", "amd64"), ("linux", "arm64")}
+
+          targets = [
+              ("api", f"docker.io/{os.environ['API_IMAGE']}", os.environ["API_DIGEST"]),
+              ("frontend", f"docker.io/{os.environ['WEB_IMAGE']}", os.environ["WEB_DIGEST"]),
+          ]
+
+          for role, repo, digest in targets:
+              if not digest_re.match(digest):
+                  sys.exit(f"[{role}] invalid digest: {digest!r}")
+              index_ref = f"{repo}@{digest}"
+              raw = subprocess.check_output(
+                  ["docker", "buildx", "imagetools", "inspect", "--raw", index_ref],
+                  text=True,
+              )
+              index = json.loads(raw)
+              manifests = index.get("manifests") or []
+              if not manifests:
+                  sys.exit(f"[{role}] expected multi-arch manifest list for {index_ref}")
+
+              found_platforms = {}
+              for entry in manifests:
+                  platform = entry.get("platform") or {}
+                  os_name = platform.get("os")
+                  arch = platform.get("architecture")
+                  if not os_name or not arch or os_name == "unknown" or arch == "unknown":
+                      continue
+                  if (os_name, arch) in required_platforms:
+                      found_platforms[(os_name, arch)] = entry["digest"]
+
+              missing = sorted(required_platforms - set(found_platforms))
+              if missing:
+                  sys.exit(f"[{role}] missing required platforms for {index_ref}: {missing}")
+
+              for (os_name, arch), arch_digest in sorted(found_platforms.items()):
+                  manifest_raw = subprocess.check_output(
+                      ["docker", "buildx", "imagetools", "inspect", "--raw", f"{repo}@{arch_digest}"],
+                      text=True,
+                  )
+                  manifest = json.loads(manifest_raw)
+                  config_digest = (manifest.get("config") or {}).get("digest", "")
+                  if not digest_re.match(config_digest):
+                      sys.exit(f"[{role}] missing config digest for {os_name}/{arch}")
+                  config_raw = subprocess.check_output(
+                      ["docker", "buildx", "imagetools", "inspect", "--raw", f"{repo}@{config_digest}"],
+                      text=True,
+                  )
+                  config = json.loads(config_raw)
+                  labels = (config.get("config") or {}).get("Labels") or {}
+                  actual_commit = labels.get("org.opencontainers.image.revision")
+                  actual_version = labels.get("org.opencontainers.image.version")
+                  if actual_commit != expected_commit:
+                      sys.exit(
+                          f"[{role}] {os_name}/{arch} revision mismatch: "
+                          f"expected {expected_commit}, got {actual_commit!r}"
+                      )
+                  if actual_version != expected_version:
+                      sys.exit(
+                          f"[{role}] {os_name}/{arch} version mismatch: "
+                          f"expected {expected_version}, got {actual_version!r}"
+                      )
+              print(f"[{role}] verified {index_ref} platforms={sorted(found_platforms)} commit={expected_commit}")
+          PY
+      - name: Publish paired release tags
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          PUSH_LATEST: ${{ needs.prepare.outputs.push_latest }}
+          API_DIGEST: ${{ needs.backend.outputs.digest }}
+          WEB_DIGEST: ${{ needs.frontend.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          api_tags=(-t "docker.io/${API_IMAGE}:${RELEASE_VERSION}")
+          web_tags=(-t "docker.io/${WEB_IMAGE}:${RELEASE_VERSION}")
+          if [[ "${PUSH_LATEST}" == "true" ]]; then
+            api_tags+=(-t "docker.io/${API_IMAGE}:latest")
+            web_tags+=(-t "docker.io/${WEB_IMAGE}:latest")
+          fi
+          docker buildx imagetools create "${api_tags[@]}" "docker.io/${API_IMAGE}@${API_DIGEST}"
+          docker buildx imagetools create "${web_tags[@]}" "docker.io/${WEB_IMAGE}@${WEB_DIGEST}"
+      - name: Confirm published tag digests match verified pair
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          API_DIGEST: ${{ needs.backend.outputs.digest }}
+          WEB_DIGEST: ${{ needs.frontend.outputs.digest }}
+          SOURCE_COMMIT: ${{ needs.prepare.outputs.commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          api_published="$(docker buildx imagetools inspect "docker.io/${API_IMAGE}:${RELEASE_VERSION}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          web_published="$(docker buildx imagetools inspect "docker.io/${WEB_IMAGE}:${RELEASE_VERSION}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          test "${api_published}" = "${API_DIGEST}"
+          test "${web_published}" = "${WEB_DIGEST}"
+          {
+            echo "### Paired Release Images Published"
+            echo ""
+            echo "- Commit: \`${SOURCE_COMMIT}\`"
+            echo "- Version: \`${RELEASE_VERSION}\`"
+            echo "- API: \`${API_IMAGE}:${RELEASE_VERSION}\` (\`${API_DIGEST}\`)"
+            echo "- Frontend: \`${WEB_IMAGE}:${RELEASE_VERSION}\` (\`${WEB_DIGEST}\`)"
+          } >> "$GITHUB_STEP_SUMMARY"

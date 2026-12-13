@@ -3,7 +3,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import i18n from "i18next";
 import { api, uploadApi } from "@/lib/api";
-import { jsonWithBackendError } from "@/lib/api-errors";
+import {
+  BackendStatusError,
+  errorFromBackendBody,
+  jsonWithBackendError,
+} from "@/lib/api-errors";
+import { supportsApiContractV2 } from "@/lib/runtime-config";
 import { p } from "@/lib/api-path";
 import { queryKeys } from "@/lib/query-keys";
 import type { ErrorResponse, OkResponse, TaskResponse } from "@/types/api";
@@ -187,18 +192,119 @@ export function useDeleteNarratorVoice(project: string) {
   });
 }
 
+export type ComposeSubtitleStatus = "applied" | "no_cues" | "disabled";
+
+export interface ComposeEffectiveOptions {
+  add_subtitles?: boolean;
+  add_bgm?: boolean;
+  resolution?: string;
+}
+
+export interface ComposeEpisodeResponse extends TaskResponse {
+  effective_options?: ComposeEffectiveOptions;
+  data?: {
+    effective_options?: ComposeEffectiveOptions;
+    task_id?: string;
+    scope?: string;
+  };
+}
+
+export class ComposeMissingClipsError extends BackendStatusError {
+  constructor(
+    message: string,
+    public readonly missingBeatNumbers: number[],
+    body?: unknown,
+  ) {
+    super(message, 409, body);
+    this.name = "ComposeMissingClipsError";
+  }
+}
+
+function parseBeatNumberList(value: unknown): number[] {
+  if (!Array.isArray(value)) return [];
+  const unique = new Set<number>();
+  for (const item of value) {
+    const num = Number(item);
+    if (Number.isInteger(num) && num > 0) unique.add(num);
+  }
+  return Array.from(unique).sort((a, b) => a - b);
+}
+
+function extractComposeMissingClips(
+  body: unknown,
+): { missingBeatNumbers: number[]; message: string } | null {
+  if (!body || typeof body !== "object") return null;
+  const record = body as Record<string, unknown>;
+  const data =
+    record.data && typeof record.data === "object"
+      ? (record.data as Record<string, unknown>)
+      : null;
+  const detail =
+    record.detail && typeof record.detail === "object"
+      ? (record.detail as Record<string, unknown>)
+      : null;
+  const code =
+    record.code ??
+    record.error_code ??
+    data?.code ??
+    data?.error_code ??
+    detail?.code ??
+    detail?.error_code;
+  const missingBeatNumbers = parseBeatNumberList(
+    record.missing_beat_numbers ??
+      data?.missing_beat_numbers ??
+      detail?.missing_beat_numbers,
+  );
+  if (code !== "compose_missing_clips" && missingBeatNumbers.length === 0) {
+    return null;
+  }
+  const message =
+    (typeof record.error === "string" && record.error.trim()) ||
+    (typeof detail?.message === "string" && detail.message.trim()) ||
+    (typeof record.detail === "string" && record.detail.trim()) ||
+    "";
+  return { missingBeatNumbers, message };
+}
+
 export function useComposeEpisode(project: string, episode: number) {
   return useMutation({
-    mutationFn: (params: {
+    mutationFn: async (params: {
       add_subtitles?: boolean;
       add_bgm?: boolean;
       resolution?: string;
-    }) =>
-      api
-        .post(p`api/v1/projects/${project}/episodes/${episode}/videos/compose`, {
+    }): Promise<ComposeEpisodeResponse | ErrorResponse> => {
+      const response = await api.post(
+        p`api/v1/projects/${project}/episodes/${episode}/videos/compose`,
+        {
           json: params,
-        })
-        .json<TaskResponse>(),
+          ...(supportsApiContractV2("episode_compose")
+            ? { searchParams: { contract: 2 } }
+            : {}),
+          throwHttpErrors: false,
+        },
+      );
+      const body = await response.json().catch(() => null);
+      if (!response.ok) {
+        if (response.status === 409) {
+          const missing = extractComposeMissingClips(body);
+          if (missing) {
+            throw new ComposeMissingClipsError(
+              missing.message || response.statusText,
+              missing.missingBeatNumbers,
+              body,
+            );
+          }
+        }
+        const parsed = errorFromBackendBody(response.status, body, response.statusText);
+        if (parsed) throw parsed;
+        throw new BackendStatusError(
+          response.statusText || `HTTP ${response.status}`,
+          response.status,
+          body,
+        );
+      }
+      return body as ComposeEpisodeResponse | ErrorResponse;
+    },
   });
 }
 

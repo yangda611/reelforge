@@ -1,3 +1,4 @@
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -37,7 +38,10 @@ def test_compose_episode_preserves_embedded_audio_when_no_external_mp3(
     def fake_run(cmd, **_kwargs):
         commands.append(cmd)
         if cmd[0] == "ffprobe":
+            if "stream=codec_type" in cmd:
+                return SimpleNamespace(returncode=0, stdout="video\n", stderr="")
             return SimpleNamespace(returncode=0, stdout="0\n", stderr="")
+        Path(cmd[-1]).write_bytes(b"encoded video")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(video, "get_task_manager", lambda: manager)
@@ -209,9 +213,12 @@ def test_compose_episode_trims_embedded_audio_to_video_duration_and_normalizes_p
     def fake_run(cmd, **_kwargs):
         commands.append(cmd)
         if cmd[0] == "ffprobe":
+            if "stream=codec_type" in cmd:
+                return SimpleNamespace(returncode=0, stdout="video\n", stderr="")
             if "-select_streams" in cmd and "v:0" in cmd:
                 return SimpleNamespace(returncode=0, stdout="23.000000\n", stderr="")
             return SimpleNamespace(returncode=0, stdout="0\n", stderr="")
+        Path(cmd[-1]).write_bytes(b"encoded video")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(video, "get_task_manager", lambda: manager)

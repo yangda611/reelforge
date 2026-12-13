@@ -55,8 +55,10 @@ def get_audio_duration(audio_path: str, *, timeout: float | None = _PROBE_TIMEOU
         if cached is not None:
             return cached
 
+    from novelvideo.utils.ffmpeg import media_tool_command
+
     cmd = [
-        "ffprobe",
+        media_tool_command("ffprobe"),
         "-v",
         "error",
         "-show_entries",

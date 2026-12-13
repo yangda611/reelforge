@@ -12,6 +12,7 @@ from typing import Any
 from fastapi import APIRouter, Depends
 
 from novelvideo.api.auth import get_api_user
+from novelvideo.i18n_message import lmsg, message_text
 
 router = APIRouter(prefix="/assistant")
 
@@ -46,19 +47,33 @@ def assistant_runtime_status() -> dict[str, Any]:
         available = False
     label = _RUNTIME_LABELS.get(preferred, preferred)
     if available:
+        msg = lmsg(
+            "assistant.runtime.available",
+            f"本地助手运行环境（{label}）可用。",
+            runtime=label,
+        )
         return {
             "available": True,
             "runtime": preferred,
             "missing": False,
             "code": "ok",
-            "message": f"本地助手运行环境（{label}）可用。",
+            "message": message_text(msg),
+            "message_code": msg.code,
+            "message_params": dict(msg.params or {}),
         }
+    msg = lmsg(
+        "assistant.runtime.missing",
+        f"未检测到本地助手运行环境（{label}），请在设置中安装后再使用。",
+        runtime=label,
+    )
     return {
         "available": False,
         "runtime": preferred,
         "missing": True,
         "code": RUNTIME_MISSING_ERROR_CODE,
-        "message": f"未检测到本地助手运行环境（{label}），请在设置中安装后再使用。",
+        "message": message_text(msg),
+        "message_code": msg.code,
+        "message_params": dict(msg.params or {}),
     }
 
 

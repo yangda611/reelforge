@@ -851,7 +851,13 @@ class SeedanceVideoGenerator(VideoGeneratorBase):
 
         except Exception as e:
             detail = format_transport_error(e, url=f"{self.endpoint}/contents/generations/tasks")
-            log(f"任务提交异常: {detail}")
+            log(
+                lmsg(
+                    "tasks.log.video.submitException",
+                    f"任务提交异常: {detail}",
+                    detail=detail,
+                )
+            )
             return VideoGenResult(
                 status=VideoGenStatus.FAILED,
                 error=f"Submit exception: {detail}",
@@ -1034,7 +1040,6 @@ class Seedance2VideoGenerator(VideoGeneratorBase):
     def _file_to_data_url(self, file_path: str) -> str:
         """将本地文件转换为 data URL（base64）。"""
         import base64
-        import mimetypes
 
         mime_type, _ = mimetypes.guess_type(file_path)
         if not mime_type:
@@ -1229,10 +1234,22 @@ class Seedance2VideoGenerator(VideoGeneratorBase):
                         status=VideoGenStatus.FAILED,
                         error=f"No task_id in response: {data}",
                     )
-                log(f"任务已提交: {task_id}")
+                log(
+                    lmsg(
+                        "tasks.log.video.submitted",
+                        f"任务已提交: {task_id}",
+                        taskId=task_id,
+                    )
+                )
         except Exception as e:
             detail = format_transport_error(e, url=f"{self.endpoint}/contents/generations/tasks")
-            log(f"任务提交异常: {detail}")
+            log(
+                lmsg(
+                    "tasks.log.video.submitException",
+                    f"任务提交异常: {detail}",
+                    detail=detail,
+                )
+            )
             return VideoGenResult(
                 status=VideoGenStatus.FAILED,
                 error=f"Submit exception: {detail}",
@@ -3674,7 +3691,13 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                             model_name=self.model,
                         )
                     except Exception as exc:  # noqa: BLE001
-                        log(f"查询可续连视频任务失败，将按新任务提交: {exc}")
+                        log(
+                            lmsg(
+                                "tasks.log.video.resumeLookupFailed",
+                                f"查询可续连视频任务失败，将按新任务提交: {exc}",
+                                error=str(exc),
+                            )
+                        )
                         resumable = None
                     if resumable and resumable.get("request_id"):
                         candidate_task_id = str(resumable["request_id"]).strip()
@@ -3692,8 +3715,12 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                                 task_id = candidate_task_id
                                 poll_url = candidate_poll_url
                                 log(
-                                    f"检测到未完成的 DramaClawAPI 视频任务 {task_id}（当前网络波动），"
-                                    "自动续连并重试查询（避免重复扣费）..."
+                                    lmsg(
+                                        "tasks.log.video.resumeRetryable",
+                                        f"检测到未完成的 DramaClawAPI 视频任务 {task_id}（当前网络波动），"
+                                        "自动续连并重试查询（避免重复扣费）...",
+                                        taskId=task_id,
+                                    )
                                 )
                             elif self._is_missing_task_poll_error(probe_exc):
                                 update_request_status(
@@ -3703,7 +3730,11 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                                     resumable=False,
                                 )
                                 log(
-                                    f"原视频任务 {candidate_task_id} 在中转站已不存在，将重新提交新任务..."
+                                    lmsg(
+                                        "tasks.log.video.resumeMissing",
+                                        f"原视频任务 {candidate_task_id} 在中转站已不存在，将重新提交新任务...",
+                                        taskId=candidate_task_id,
+                                    )
                                 )
                             else:
                                 raise
@@ -3721,7 +3752,11 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                                     resumable=False,
                                 )
                                 log(
-                                    f"原视频任务 {candidate_task_id} 在中转站已失败，将重新提交新任务..."
+                                    lmsg(
+                                        "tasks.log.video.resumeFailed",
+                                        f"原视频任务 {candidate_task_id} 在中转站已失败，将重新提交新任务...",
+                                        taskId=candidate_task_id,
+                                    )
                                 )
                             else:
                                 resumed_existing_task = True
@@ -3729,8 +3764,12 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                                 poll_url = candidate_poll_url
                                 initial_polled = probed
                                 log(
-                                    f"检测到中转站视频任务 {task_id} 仍在处理/已完成，"
-                                    "自动续连（跳过重复上传与扣费）..."
+                                    lmsg(
+                                        "tasks.log.video.resumeActive",
+                                        f"检测到中转站视频任务 {task_id} 仍在处理/已完成，"
+                                        "自动续连（跳过重复上传与扣费）...",
+                                        taskId=task_id,
+                                    )
                                 )
 
             if resumed_existing_task:
@@ -3827,7 +3866,10 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                         video_reference_paths or reference_image_paths
                     ) and first_frame_path:
                         log(
-                            "HappyHorse 参考/视频编辑模式不支持首帧，已将首帧降级为参考图"
+                            lmsg(
+                                "tasks.log.video.happyHorseFirstFrameDemoted",
+                                "HappyHorse 参考/视频编辑模式不支持首帧，已将首帧降级为参考图",
+                            )
                         )
                         reference_image_paths.insert(0, first_frame_path)
                         first_frame_path = ""
@@ -4236,7 +4278,13 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                         metadata={"source": "newapi_video_generation"},
                     )
                 except Exception as exc:  # noqa: BLE001
-                    log(f"计费调用证据暂存失败，将由对账核实: {exc}")
+                    log(
+                        lmsg(
+                            "tasks.log.video.billingEvidenceStageFailed",
+                            f"计费调用证据暂存失败，将由对账核实: {exc}",
+                            error=str(exc),
+                        )
+                    )
                 poll_url = (
                     f"{request_base_url}"
                     f"{lingke_api_path(request_base_url, f'skills/task-status?task_id={urllib.parse.quote(task_id, safe=str())}')}"
@@ -4249,7 +4297,13 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                     poll_url=poll_url,
                     resumable=not organization_request,
                 )
-                log(f"任务已提交: {task_id}")
+                log(
+                    lmsg(
+                        "tasks.log.video.submitted",
+                        f"任务已提交: {task_id}",
+                        taskId=task_id,
+                    )
+                )
                 progress(0.2)
             poll_count = 0
             consecutive_poll_errors = 0
@@ -4304,9 +4358,16 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                             or consecutive_poll_errors % 5 == 0
                         ):
                             log(
-                                f"DramaClawAPI task {task_id} 查询连接异常，"
-                                f"正在自动续连重试 ({consecutive_poll_errors}/"
-                                f"{NEWAPI_POLL_MAX_CONSECUTIVE_ERRORS}): {poll_exc}"
+                                lmsg(
+                                    "tasks.log.video.pollRetry",
+                                    f"DramaClawAPI task {task_id} 查询连接异常，"
+                                    f"正在自动续连重试 ({consecutive_poll_errors}/"
+                                    f"{NEWAPI_POLL_MAX_CONSECUTIVE_ERRORS}): {poll_exc}",
+                                    taskId=task_id,
+                                    attempt=consecutive_poll_errors,
+                                    maxAttempts=NEWAPI_POLL_MAX_CONSECUTIVE_ERRORS,
+                                    error=str(poll_exc),
+                                )
                             )
                         if poll_interval > 0:
                             backoff = min(
@@ -4317,7 +4378,13 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                             await asyncio.sleep(backoff)
                         continue
                     if consecutive_poll_errors > 0:
-                        log(f"DramaClawAPI task {task_id} 网络连接已恢复，继续监听生成进度")
+                        log(
+                            lmsg(
+                                "tasks.log.video.pollRecovered",
+                                f"DramaClawAPI task {task_id} 网络连接已恢复，继续监听生成进度",
+                                taskId=task_id,
+                            )
+                        )
                         consecutive_poll_errors = 0
 
                 task, outcome, status, lingke_detail = self._task_outcome_from_response(
@@ -4556,7 +4623,11 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                                     if not fallback_url:
                                         raise
                                     log(
-                                        f"[video_delivery] {primary_exc.code}，尝试从中转站内容接口回退下载..."
+                                        lmsg(
+                                            "tasks.log.video.gatewayContentFallback",
+                                            f"[video_delivery] {primary_exc.code}，尝试从中转站内容接口回退下载...",
+                                            errorCode=primary_exc.code,
+                                        )
                                     )
                                     try:
                                         delivery = await self._download_video(
@@ -4609,8 +4680,14 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                                 )
                             else:
                                 log(
-                                    f"视频下载暂未成功 ({last_delivery_error})，正在重试 "
-                                    f"({delivery_retry_count}/{NEWAPI_DOWNLOAD_MAX_RETRIES})..."
+                                    lmsg(
+                                        "tasks.log.video.retryingDownload",
+                                        f"视频下载暂未成功 ({last_delivery_error})，正在重试 "
+                                        f"({delivery_retry_count}/{NEWAPI_DOWNLOAD_MAX_RETRIES})...",
+                                        error=last_delivery_error,
+                                        attempt=delivery_retry_count,
+                                        maxAttempts=NEWAPI_DOWNLOAD_MAX_RETRIES,
+                                    )
                                 )
                             poll_count += 1
                             await asyncio.sleep(poll_interval)
@@ -4697,7 +4774,12 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                                             min(poll_interval, 2.0) * (lf_attempt + 1)
                                         )
                             last_frame_path = last_frame_output_path.as_posix()
-                            log("已保存 DramaClawAPI 返回尾帧")
+                            log(
+                                lmsg(
+                                    "tasks.log.video.savedLastFrame",
+                                    "已保存 DramaClawAPI 返回尾帧",
+                                )
+                            )
                     progress(1.0)
                     update_request_status(task_id, "completed", resumable=False)
                     if organization_request:
@@ -4905,7 +4987,13 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                     resumable=resumable_after_error,
                 )
                 if resumable_after_error and project_output_dir:
-                    log(f"连接异常中断，已保存任务 {task_id}，下次重试将自动续连")
+                    log(
+                        lmsg(
+                            "tasks.log.video.interruptedSavedForResume",
+                            f"连接异常中断，已保存任务 {task_id}，下次重试将自动续连",
+                            taskId=task_id,
+                        )
+                    )
             elif is_definite_no_cost_http_rejection(exc.status_code):
                 try:
                     await get_usage_meter().mark_current_paid_execution_attempt(
@@ -4918,7 +5006,13 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                         },
                     )
                 except Exception as evidence_exc:  # noqa: BLE001
-                    log(f"计费无成本拒绝证据暂存失败，将由对账核实: {evidence_exc}")
+                    log(
+                        lmsg(
+                            "tasks.log.video.noCostEvidenceStageFailed",
+                            f"计费无成本拒绝证据暂存失败，将由对账核实: {evidence_exc}",
+                            error=str(evidence_exc),
+                        )
+                    )
             if not provider_completed and not resumed_existing_task:
                 await _refund_video_model_call(
                     reservation_id,
@@ -4986,7 +5080,13 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                     resumable=resumable_after_error,
                 )
                 if resumable_after_error and project_output_dir:
-                    log(f"连接异常中断，已保存任务 {task_id}，下次重试将自动续连")
+                    log(
+                        lmsg(
+                            "tasks.log.video.interruptedSavedForResume",
+                            f"连接异常中断，已保存任务 {task_id}，下次重试将自动续连",
+                            taskId=task_id,
+                        )
+                    )
             if not provider_completed and not resumed_existing_task:
                 await _refund_video_model_call(
                     reservation_id,

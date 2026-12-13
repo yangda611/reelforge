@@ -21,7 +21,6 @@ import math
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -42,8 +41,10 @@ from novelvideo.task_backend.subprocesses import (
     EgressBoundaryError,
     RestrictedSubprocessPolicy,
     run_project_subprocess,
+    run_project_subprocess_async,
 )
 from novelvideo.utils import thumbnails
+from novelvideo.utils.ffmpeg import resolve_media_tool
 
 
 def _prewarm_generated_image(project_dir: Path, path: Path) -> None:
@@ -502,8 +503,7 @@ async def run_freezone_video_upscale(
         )
     if frame_interpolation != "none":
         raise ValueError("basic video upscale only supports frame_interpolation='none'")
-    if not shutil.which("ffmpeg"):
-        raise RuntimeError("ffmpeg not found on PATH; install via brew/apt")
+    resolve_media_tool("ffmpeg")
 
     src = Path(source_path)
     if not src.exists():
@@ -549,8 +549,7 @@ async def probe_video_stream(
     egress_context: TrustedEgressContext | None = None,
 ) -> dict[str, float | int]:
     """Return the first video stream geometry, frame rate, and duration."""
-    if not shutil.which("ffprobe"):
-        raise RuntimeError("ffprobe not found on PATH; install via brew/apt")
+    resolve_media_tool("ffprobe")
     cmd = [
         "ffprobe",
         "-v",
@@ -564,8 +563,7 @@ async def probe_video_stream(
         source_path,
     ]
     if egress_context is None:
-        proc = await asyncio.to_thread(
-            subprocess.run,
+        proc = await run_project_subprocess_async(
             cmd,
             capture_output=True,
             text=True,
@@ -851,15 +849,15 @@ async def _run_cmd(
     *,
     cwd: Path | None = None,
     egress_context=None,
+    timeout: int = 7200,
 ) -> None:
     if egress_context is None:
-        proc = await asyncio.to_thread(
-            subprocess.run,
+        proc = await run_project_subprocess_async(
             cmd,
             cwd=cwd,
             capture_output=True,
             text=True,
-            timeout=7200,
+            timeout=timeout,
         )
     else:
         if cwd is None:
@@ -898,8 +896,7 @@ async def _try_run_cmd(cmd: list[str]) -> bool:
     素材本来就一个切点都没有，不该当成错误往上抛。
     """
 
-    proc = await asyncio.to_thread(
-        subprocess.run,
+    proc = await run_project_subprocess_async(
         cmd,
         capture_output=True,
         text=True,
@@ -927,8 +924,7 @@ async def _probe_has_audio(
         source_path,
     ]
     if egress_context is None:
-        proc = await asyncio.to_thread(
-            subprocess.run,
+        proc = await run_project_subprocess_async(
             cmd,
             capture_output=True,
             text=True,
@@ -1305,10 +1301,8 @@ async def run_freezone_video_compose(
     """Compose a minimal timeline JSON into a final mp4."""
     del title, canvas_id
 
-    if not shutil.which("ffmpeg"):
-        raise RuntimeError("ffmpeg not found on PATH; install via brew/apt")
-    if not shutil.which("ffprobe"):
-        raise RuntimeError("ffprobe not found on PATH; install via brew/apt")
+    resolve_media_tool("ffmpeg")
+    resolve_media_tool("ffprobe")
 
     width, height = FREEZONE_VIDEO_RESOLUTION_MAP.get(
         resolution, FREEZONE_VIDEO_RESOLUTION_MAP["1080p"]
@@ -1406,8 +1400,7 @@ async def run_freezone_video_compose(
 
 
 async def _probe_video_size(source_path: str) -> tuple[int, int]:
-    proc = await asyncio.to_thread(
-        subprocess.run,
+    proc = await run_project_subprocess_async(
         [
             "ffprobe",
             "-v",
@@ -1435,8 +1428,7 @@ async def _probe_video_size(source_path: str) -> tuple[int, int]:
 
 
 async def _probe_video_duration(source_path: str) -> float:
-    proc = await asyncio.to_thread(
-        subprocess.run,
+    proc = await run_project_subprocess_async(
         [
             "ffprobe",
             "-v",
@@ -1640,10 +1632,8 @@ async def run_freezone_video_erase(
 
     Current MVP uses ffmpeg `delogo`, which is stable and fast for fixed overlay regions.
     """
-    if not shutil.which("ffmpeg"):
-        raise RuntimeError("ffmpeg not found on PATH; install via brew/apt")
-    if not shutil.which("ffprobe"):
-        raise RuntimeError("ffprobe not found on PATH; install via brew/apt")
+    resolve_media_tool("ffmpeg")
+    resolve_media_tool("ffprobe")
 
     output_dir = outputs_dir(project_dir, "freezone_video_erase")
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -1691,10 +1681,8 @@ async def run_freezone_audio_separate(
     source_path: str,
 ) -> dict[str, Path | None]:
     """Split a video into extracted audio and muted video using ffmpeg only."""
-    if not shutil.which("ffmpeg"):
-        raise RuntimeError("ffmpeg not found on PATH; install via brew/apt")
-    if not shutil.which("ffprobe"):
-        raise RuntimeError("ffprobe not found on PATH; install via brew/apt")
+    resolve_media_tool("ffmpeg")
+    resolve_media_tool("ffprobe")
 
     output_dir = outputs_dir(project_dir, "freezone_audio_separate")
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -1916,51 +1904,35 @@ async def run_freezone_extract_frames(
 
     Returns absolute paths to the saved frame PNGs.
     """
-    import asyncio
-    import shutil
-    import subprocess
-
-    out_dir = outputs_dir(project_dir, "freezone_extract") / job_id
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    if not shutil.which("ffmpeg"):
-        raise RuntimeError("ffmpeg not found on PATH; install via brew/apt")
     if not video_path.exists():
         raise FileNotFoundError(f"video not found: {video_path}")
+    if max_frames < 1:
+        raise ValueError("max_frames must be positive")
 
-    # Pass 1: scene detection extraction.
-    pattern = str(out_dir / "scene_%03d.png")
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-i",
-        str(video_path),
-        "-vf",
-        f"select='gt(scene,{scene_threshold})'",
-        "-vsync",
-        "vfr",
-        "-frames:v",
-        str(max_frames),
-        "-frame_pts",
-        "true",
-        pattern,
-    ]
-    proc = await asyncio.to_thread(
-        subprocess.run, cmd, capture_output=True, text=True, timeout=600
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(f"ffmpeg scene detect failed: {proc.stderr[-500:]}")
-
-    scene_files = sort_extracted_frames_by_pts(out_dir.glob("scene_*.png"))
-
-    # Fallback: if too few scene cuts (e.g. talking head static video),
-    # sample evenly-spaced frames so the user always gets *something*.
-    if len(scene_files) < 3:
-        for f in scene_files:
-            f.unlink(missing_ok=True)
-        scene_files = await _sample_evenly(video_path, out_dir, max_frames)
-
-    return scene_files
+    out_dir = outputs_dir(project_dir, "freezone_extract") / job_id
+    out_dir.parent.mkdir(parents=True, exist_ok=True)
+    staged = Path(tempfile.mkdtemp(prefix=".frames-", dir=out_dir.parent))
+    try:
+        await _run_cmd([
+            "ffmpeg", "-y", "-i", str(video_path), "-vf", f"select='gt(scene,{scene_threshold})'",
+            "-vsync", "vfr", "-frames:v", str(max_frames), "-frame_pts", "true",
+            str(staged / "scene_%03d.png"),
+        ], timeout=600)
+        frames = sort_extracted_frames_by_pts(staged.glob("scene_*.png"))
+        if len(frames) < min(3, max_frames):
+            for frame in frames:
+                frame.unlink()
+            frames = await _sample_evenly(video_path, staged, max_frames)
+        if not frames:
+            raise RuntimeError("FFmpeg did not produce any frames")
+        for frame in frames:
+            with Image.open(frame, formats=["PNG"]) as image:
+                image.verify()
+        staged.rename(out_dir)
+        return [out_dir / frame.name for frame in frames]
+    finally:
+        if staged.exists():
+            shutil.rmtree(staged)
 
 
 # ============================================================
@@ -2752,8 +2724,7 @@ async def run_freezone_video_breakdown(
         prepare_freezone_vision_egress,
     )
 
-    if not shutil.which("ffmpeg"):
-        raise RuntimeError("ffmpeg not found on PATH; install via brew/apt")
+    resolve_media_tool("ffmpeg")
     if not video_path.exists():
         raise FileNotFoundError(f"video not found: {video_path}")
 
@@ -3033,12 +3004,7 @@ async def _sample_evenly(
     video_path: Path, out_dir: Path, max_frames: int
 ) -> list[Path]:
     """Fallback when scene detection finds nothing — sample at regular intervals."""
-    import asyncio
-    import json
-    import subprocess
-
-    probe = await asyncio.to_thread(
-        subprocess.run,
+    probe = await run_project_subprocess_async(
         [
             "ffprobe",
             "-v",
@@ -3054,6 +3020,7 @@ async def _sample_evenly(
         capture_output=True,
         text=True,
         timeout=60,
+        check=True,
     )
     duration = 60.0
     if probe.returncode == 0:
@@ -3076,9 +3043,7 @@ async def _sample_evenly(
         str(n),
         str(out_dir / "even_%03d.png"),
     ]
-    await asyncio.to_thread(
-        subprocess.run, cmd, capture_output=True, text=True, timeout=300
-    )
+    await _run_cmd(cmd, timeout=300)
     return sort_extracted_frames_by_pts(out_dir.glob("even_*.png"))
 
 

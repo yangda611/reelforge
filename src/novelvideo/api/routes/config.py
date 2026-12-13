@@ -9,10 +9,13 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
+
+from novelvideo.task_state import get_task_manager
 from ulid import ULID
 
 from novelvideo.shared import runtime_env
 from novelvideo.freezone.studio import openfilm_studio_enabled
+from novelvideo.security.sandbox_wrap import evaluate_hermes_sandbox_status
 
 logger = logging.getLogger(__name__)
 
@@ -69,8 +72,23 @@ async def get_runtime_config():
                 "edition": edition,
                 "auth_required": edition == "ee",
                 "instance_id": _INSTANCE_ID,
+                "api_contracts": (
+                    {
+                        "tasks": 2,
+                        "chat_cancel": 2,
+                        "batch_video": 2,
+                        "episode_compose": 2,
+                    }
+                    if callable(getattr(get_task_manager(), "read_task_feed", None))
+                    else {
+                        "chat_cancel": 2,
+                        "batch_video": 2,
+                        "episode_compose": 2,
+                    }
+                ),
                 "mcp_direct_canvas_apply": _mcp_direct_canvas_apply_enabled(),
                 "openfilm_studio_enabled": openfilm_studio_enabled(),
+                "hermes_sandbox": evaluate_hermes_sandbox_status(),
                 "browser_model_asset_base": _browser_model_url(
                     "BROWSER_MODEL_ASSET_BASE"
                 ),

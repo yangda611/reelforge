@@ -197,9 +197,12 @@ export function VideoComposeWorkspace({
       if (event.origin !== studioOrigin) return;
       if (event.source !== iframeRef.current?.contentWindow) return;
       const data = event.data as { type?: unknown } | null;
-      if (data?.type === "reelforge:studio-back") {
+      if (data?.type === "reelforge:studio-back" || data?.type === "dramaclaw:studio-back") {
         onExit();
-      } else if (data?.type === "reelforge:studio-export" && !exportPending) {
+      } else if (
+        (data?.type === "reelforge:studio-export" || data?.type === "dramaclaw:studio-export") &&
+        !exportPending
+      ) {
         exportPending = true;
         void exportFreezoneVideoComposeStudio(projectId, canvasId, nodeId)
           .then(() => {

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
 from novelvideo.project_context import ProjectContext
 from novelvideo.task_backend.cancel import (
     DEFAULT_PROJECT_TASK_TIMEOUT_SECONDS,
+    TaskCancelled,
     TaskTimedOut,
     await_envelope_with_cancel_watch,
     raise_if_envelope_cancel_requested,
@@ -399,12 +401,32 @@ def _video_has_audio_stream(
     return result.returncode == 0 and bool(result.stdout.strip())
 
 
+class ComposeEpisodeError(RuntimeError):
+    """Structured compose failure carrying a stable task error_code."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_code: str,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.details = dict(details or {})
+
+
 def run_compose_episode(
     envelope: dict[str, Any], ctx: ProjectContext
 ) -> dict[str, Any]:
     import subprocess
     import tempfile
 
+    from novelvideo.export.episode_export import (
+        beat_planned_duration,
+        build_srt_from_timeline,
+    )
+    from novelvideo.utils.ffmpeg import escape_ffmpeg_filter_path
     from novelvideo.utils.path_resolver import PathResolver
 
     payload = envelope.get("payload") or {}
@@ -413,11 +435,31 @@ def run_compose_episode(
     beats = list(payload.get("beats") or [])
     resolution = str(payload.get("resolution") or "720x1280")
     add_subtitles = bool(payload.get("add_subtitles"))
+    require_all_clips = bool(payload.get("require_all_clips"))
     manager = get_task_manager()
     paths = PathResolver(output_dir, episode)
     final_dir = Path(output_dir) / "videos" / "episodes"
     final_dir.mkdir(parents=True, exist_ok=True)
     output_path = final_dir / f"ep{episode:03d}_final.mp4"
+    public_result: dict[str, Any] = {
+        "video_path": output_path.as_posix(),
+        "add_subtitles_requested": add_subtitles,
+        "subtitles_applied": False,
+        "subtitle_status": "disabled" if not add_subtitles else "no_cues",
+    }
+
+    if require_all_clips:
+        missing_beats = [
+            int(beat.get("beat_number") or index + 1)
+            for index, beat in enumerate(beats)
+            if not paths.video(int(beat.get("beat_number") or index + 1)).is_file()
+        ]
+        if missing_beats:
+            raise ComposeEpisodeError(
+                f"第 {episode} 集缺少分镜视频: {missing_beats}",
+                error_code="compose_missing_clips",
+                details={"missing_beat_numbers": missing_beats},
+            )
 
     def check_cancel() -> None:
         raise_if_envelope_cancel_requested(
@@ -452,14 +494,22 @@ def run_compose_episode(
         target_width, target_height = 720, 1280
 
     video_clips: list[str] = []
-    with tempfile.TemporaryDirectory() as tmp:
+    included_entries: list[tuple[dict[str, Any], float]] = []
+    with tempfile.TemporaryDirectory(dir=final_dir, prefix=".compose-") as tmp:
         tmp_dir = Path(tmp)
+        staged_output = tmp_dir / output_path.name
         for index, beat in enumerate(beats):
             check_cancel()
             beat_num = int(beat.get("beat_number") or index + 1)
             video_path = paths.video(beat_num)
             audio_path = paths.audio(beat_num)
             if not video_path.exists():
+                if require_all_clips:
+                    raise ComposeEpisodeError(
+                        f"第 {episode} 集缺少分镜视频: [{beat_num}]",
+                        error_code="compose_missing_clips",
+                        details={"missing_beat_numbers": [beat_num]},
+                    )
                 continue
             clip_path = tmp_dir / f"beat_{beat_num:04d}.mp4"
             manager.update_progress_for_project(
@@ -592,6 +642,23 @@ def run_compose_episode(
             check_cancel()
             if result.returncode == 0:
                 video_clips.append(str(clip_path))
+                normalized_duration = (
+                    _video_stream_duration(
+                        clip_path, timeout_seconds=subprocess_timeout(30)
+                    )
+                    if add_subtitles
+                    else None
+                )
+                effective_duration = (
+                    normalized_duration
+                    if normalized_duration is not None and normalized_duration > 0
+                    else (
+                        video_duration
+                        if video_duration is not None and video_duration > 0
+                        else beat_planned_duration(beat)
+                    )
+                )
+                included_entries.append((beat, effective_duration))
             else:
                 manager.update_progress_for_project(
                     ctx,
@@ -599,9 +666,21 @@ def run_compose_episode(
                     episode,
                     logs=[f"Beat {beat_num} 合成失败: {result.stderr[:500]}"],
                 )
+                if require_all_clips:
+                    raise ComposeEpisodeError(
+                        f"Beat {beat_num} 合成失败: {result.stderr[:500]}",
+                        error_code="compose_clip_failed",
+                        details={"beat_number": beat_num},
+                    )
 
         if not video_clips:
             raise RuntimeError("没有可用的视频片段")
+
+        srt_content = build_srt_from_timeline(included_entries) if add_subtitles else ""
+        burn_subtitles = bool(add_subtitles and srt_content)
+        concat_target = (
+            tmp_dir / f"concat_{output_path.name}" if burn_subtitles else staged_output
+        )
 
         check_cancel()
         cmd = ["ffmpeg", "-y"]
@@ -644,7 +723,7 @@ def run_compose_episode(
                 "aac",
                 "-b:a",
                 "128k",
-                str(output_path),
+                str(concat_target),
             ]
         )
         result = run_checked(
@@ -654,10 +733,86 @@ def run_compose_episode(
         if result.returncode != 0:
             raise RuntimeError(f"拼接失败: {result.stderr[:500]}")
 
-    return {
-        "video_path": output_path.as_posix(),
-        "add_subtitles_requested": add_subtitles,
-    }
+        if burn_subtitles:
+            staged_srt = tmp_dir / f"ep{episode:03d}.srt"
+            staged_srt.write_text(srt_content, encoding="utf-8")
+            subtitle_style = (
+                "FontSize=20,PrimaryColour=&Hffffff&,OutlineColour=&H000000&,"
+                "Outline=2,Alignment=2,MarginV=30"
+            )
+            subtitle_filter = (
+                f"subtitles=filename={escape_ffmpeg_filter_path(staged_srt)}"
+                f":force_style='{subtitle_style}'"
+            )
+            sub_cmd = [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(concat_target),
+                "-vf",
+                subtitle_filter,
+                "-c:v",
+                "libx264",
+                "-preset",
+                "fast",
+                "-crf",
+                "23",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "copy",
+                str(staged_output),
+            ]
+            try:
+                sub_result = run_checked(
+                    sub_cmd, default_timeout_seconds=DEFAULT_PROJECT_TASK_TIMEOUT_SECONDS
+                )
+            except (TaskCancelled, TaskTimedOut):
+                raise
+            except Exception as exc:
+                raise ComposeEpisodeError(
+                    f"字幕烧录失败: {exc}",
+                    error_code="compose_subtitle_failed",
+                ) from exc
+            check_cancel()
+            if sub_result.returncode != 0:
+                raise ComposeEpisodeError(
+                    f"字幕烧录失败: {sub_result.stderr[:500]}",
+                    error_code="compose_subtitle_failed",
+                )
+            public_result["subtitles_applied"] = True
+            public_result["subtitle_status"] = "applied"
+        elif add_subtitles:
+            public_result["subtitles_applied"] = False
+            public_result["subtitle_status"] = "no_cues"
+        else:
+            public_result["subtitles_applied"] = False
+            public_result["subtitle_status"] = "disabled"
+
+        probe = run_checked([
+            "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+            "stream=codec_type", "-of", "csv=p=0", str(staged_output),
+        ], default_timeout_seconds=30)
+        if (
+            probe.returncode != 0 or "video" not in probe.stdout.splitlines()
+            or not staged_output.is_file() or staged_output.stat().st_size == 0
+        ):
+            raise RuntimeError("合成文件未通过视频校验")
+        with staged_output.open("r+b") as staged_file:
+            os.fsync(staged_file.fileno())
+        check_cancel()
+        task_id = str(envelope.get("__run_task_id") or "")
+        if task_id:
+            published = manager.publish_completed_task_output(
+                ctx, "compose_episode", episode, task_id=task_id, staged=staged_output,
+                final=output_path, result=public_result, check_cancel=check_cancel,
+            )
+            if not published:
+                raise TaskCancelled()
+        else:
+            staged_output.replace(output_path)
+
+    return public_result
 
 
 register_project_task_runner("compose_episode", run_compose_episode)

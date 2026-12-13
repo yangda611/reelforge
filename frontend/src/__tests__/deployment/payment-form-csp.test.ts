@@ -1,9 +1,21 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 
+function resolvePosixShell(): string {
+  if (process.platform !== "win32") return "sh";
+  const candidates = [
+    "C:\\Program Files\\Git\\bin\\sh.exe",
+    "C:\\Program Files\\Git\\usr\\bin\\sh.exe",
+    "C:\\Program Files (x86)\\Git\\bin\\sh.exe",
+  ];
+  return candidates.find((candidate) => existsSync(candidate)) ?? "sh";
+}
+
+const POSIX_SHELL = resolvePosixShell();
+
 function validate(origins: string) {
-  return spawnSync("sh", ["-ec", '. ./docker/19-payment-form-csp.envsh; printf "%s" "$CSP_PAYMENT_FORM_ORIGINS"'], {
+  return spawnSync(POSIX_SHELL, ["-ec", '. ./docker/19-payment-form-csp.envsh; printf "%s" "$CSP_PAYMENT_FORM_ORIGINS"'], {
     encoding: "utf8",
     env: { ...process.env, CSP_PAYMENT_FORM_ORIGINS: origins },
   });

@@ -153,6 +153,8 @@ describe("Header runtime gating", () => {
     brandingState.enabled = null;
     brandingState.data = undefined;
     securityState.data = undefined;
+    settingsAccount.current = undefined;
+    settingsPage.current = undefined;
   });
 
   it("reads branding only for an authenticated EE session and renders it in the home link", () => {
@@ -191,7 +193,7 @@ describe("Header runtime gating", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Feature Settings" }));
 
-    expect(screen.getByRole("dialog")).toHaveTextContent("Settings dialog");
+    expect(await screen.findByRole("dialog")).toHaveTextContent("Settings dialog");
     expect(screen.queryByText("Change avatar")).not.toBeInTheDocument();
   });
 
@@ -215,6 +217,11 @@ describe("Header runtime gating", () => {
 
     expect(await screen.findByText("Log out")).toBeInTheDocument();
     expect(screen.queryByText("Change password")).not.toBeInTheDocument();
+    expect(settingsAccount.current).toBeUndefined();
+
+    const panel = document.getElementById("header-account-panel")!;
+    fireEvent.click(within(panel).getByRole("button", { name: "Feature Settings" }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
     expect(settingsAccount.current?.onPasswordChanged).toBeTypeOf("function");
   });
 
@@ -229,6 +236,10 @@ describe("Header runtime gating", () => {
     fireEvent.mouseEnter(screen.getByLabelText("Open account").parentElement!);
 
     expect(await screen.findByText("138****8000")).toBeInTheDocument();
+
+    const panel = document.getElementById("header-account-panel")!;
+    fireEvent.click(within(panel).getByRole("button", { name: "Feature Settings" }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
     expect(settingsAccount.current?.passwordConfigured).toBe(false);
   });
 
@@ -352,6 +363,10 @@ describe("Header runtime gating", () => {
     });
     expect(screen.queryByText("Log out")).not.toBeInTheDocument();
     expect(screen.queryByText("Change password")).not.toBeInTheDocument();
+
+    const panel = document.getElementById("header-account-panel")!;
+    fireEvent.click(within(panel).getByRole("button", { name: "Feature Settings" }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
     expect(settingsAccount.current?.onPasswordChanged).toBeUndefined();
   });
 

@@ -1,3 +1,4 @@
+import "dramaclaw-spec-render/style.css";
 import { RECIPE_OUTPUT_CHOICES, recipeOutputChoice, recipeOutputFields, type RecipeOutputChoice } from "@/lib/recipe-output";
 import { type HtmlArtifactReference, parseHtmlArtifactReference, appendHtmlArtifactTransportContext } from '@/features/html-artifacts/chatReference';
 import { HtmlArtifactResultCard } from '@/features/html-artifacts/HtmlArtifactResultCard';
@@ -13332,7 +13333,7 @@ export function SuperChatPanel({
   );
   const hasSendableContent =
     draft.trim().length > 0 || attachments.length > 0 || hasSelectedFreezoneNodeContext;
-  const canSend = hasSendableContent && chat.connected && !chat.runtimeMissing && !preparingSend;
+  const canSend = hasSendableContent && chat.connected && !chat.runtimeMissing && !preparingSend && !chat.stopStatus;
   const composerWaiting = chat.busy && (!hasSendableContent || !chat.connected || preparingSend);
   const selectedFreezoneNodePreviews = useMemo(
     () => selectedFreezoneNodes.map((node) => canvasNodeToReferencePreview(node, t)),
@@ -15613,7 +15614,7 @@ export function SuperChatPanel({
     // 发给 agent 的正文把 @[名](id) 还原成可读的 [名]，nodeId 交由附件精确定位。
     const readableDraft = freezoneNodeMentionText(draft).trim();
     const hasCurrentContent = readableDraft.length > 0 || messageAttachments.length > 0;
-    if (!hasCurrentContent || preparingSend) return;
+    if (!hasCurrentContent || preparingSend || chat.stopStatus) return;
     if (!chat.connected) {
       toast.error(t("aiAssistant.waiting"));
       return;
@@ -16738,7 +16739,16 @@ export function SuperChatPanel({
 
         <div className={cn("sticky bottom-0 z-40 shrink-0 bg-transparent p-3", isFreezoneLayout && "px-4 pb-4 pt-1")}>
           <div className={cn("relative mx-auto mb-2.5 h-7 w-full max-w-[760px]", isFreezoneLayout && "max-w-none")}>
-            {!isFreezoneLayout
+            {chat.stopStatus ? (
+              <div role="status" className="flex h-7 items-center gap-2 text-xs text-muted-foreground">
+                <span>{chat.stopStatus === "unconfirmed" ? t("aiAssistant.stopUnconfirmed") : t("aiAssistant.stoppingTurn")}</span>
+                {chat.stopStatus === "unconfirmed" && (
+                  <Button type="button" size="sm" variant="ghost" disabled={!chat.connected} onClick={chat.requestHistory}>
+                    {t("aiAssistant.checkStopStatus")}
+                  </Button>
+                )}
+              </div>
+            ) : !isFreezoneLayout
               && directorRunState.confirmationStage === "confirmed"
               && !showWaitingIndicator ? (
                 <div
@@ -17259,10 +17269,10 @@ export function SuperChatPanel({
                           ? "bg-white/10 text-white hover:bg-white/15"
                           : "bg-white text-black hover:bg-white/90",
                       )}
-                      disabled={chat.busy ? false : !canSend}
+                      disabled={chat.busy ? chat.stopStatus === "stopping" : !canSend}
                       onClick={chat.busy ? chat.abort : submit}
-                      aria-label={chat.busy ? t("aiAssistant.stop") : t("aiAssistant.send")}
-                      title={chat.busy ? t("aiAssistant.stop") : t("aiAssistant.send")}
+                      aria-label={chat.stopStatus === "unconfirmed" ? t("aiAssistant.retryStop") : chat.busy ? t("aiAssistant.stop") : t("aiAssistant.send")}
+                      title={chat.stopStatus === "unconfirmed" ? t("aiAssistant.retryStop") : chat.busy ? t("aiAssistant.stop") : t("aiAssistant.send")}
                     >
                       {chat.busy ? (
                         <span className="size-2.5 rounded-[2.5px] bg-current" aria-hidden />

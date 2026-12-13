@@ -21,6 +21,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
+from urllib.request import url2pathname
 
 from jsonschema import Draft202012Validator
 from mcp import types
@@ -452,9 +453,9 @@ def _skill_resource_path(uri: str) -> Path:
     if parsed.scheme == "file":
         if parsed.netloc:
             raise ValueError("remote file skill resources are not supported")
-        raw_path = unquote(parsed.path)
-    elif not parsed.scheme and not parsed.netloc:
-        raw_path = unquote(parsed.path)
+        raw_path = url2pathname(parsed.path)
+    elif (not parsed.scheme or (os.name == "nt" and len(parsed.scheme) == 1)) and not parsed.netloc:
+        raw_path = unquote(raw_uri) if os.name == "nt" and len(parsed.scheme) == 1 else unquote(parsed.path)
     else:
         raise ValueError("only local skill resources are supported")
     if not raw_path:

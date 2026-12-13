@@ -2,18 +2,7 @@
 // Copyright (c) 2026 ClaymoreLab
 // 画面裁切的编码：mediabunny Conversion 自带 crop（旋转之后、缩放之前，显示像素空间），
 // 视频重编成 H.264，音轨能直通就直通。跑在主线程——编解码本身是 WebCodecs 异步做的。
-import {
-  ALL_FORMATS,
-  BlobSource,
-  BufferTarget,
-  Conversion,
-  ConversionCanceledError,
-  Input,
-  Mp4OutputFormat,
-  Output,
-  QUALITY_HIGH,
-} from "mediabunny";
-
+import type { BufferTarget as MediabunnyBufferTarget } from "mediabunny";
 import { toEvenSourceRect, type CropBox } from "@/features/canvas/application/videoCrop/cropMath";
 
 /** 与 videoTranscode 的 MAX_TRANSCODE_BYTES 同一口径：BufferTarget 整个成品在内存里。 */
@@ -76,6 +65,17 @@ export async function cropVideoBlob({
     // 还没开始就已经被取消，连 Input 都不用开。
     throw new VideoCropError("canceled", "aborted before starting");
   }
+  const {
+    ALL_FORMATS,
+    BlobSource,
+    BufferTarget,
+    Conversion,
+    ConversionCanceledError,
+    Input,
+    Mp4OutputFormat,
+    Output,
+    QUALITY_HIGH,
+  } = await import("mediabunny");
   const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
   try {
     const track = await input.getPrimaryVideoTrack();
@@ -147,7 +147,7 @@ export async function cropVideoBlob({
       signal?.removeEventListener("abort", onAbort);
     }
 
-    const buffer = (output.target as BufferTarget).buffer;
+    const buffer = (output.target as MediabunnyBufferTarget).buffer;
     if (!buffer || buffer.byteLength === 0) {
       throw new VideoCropError("failed", "conversion produced empty output");
     }

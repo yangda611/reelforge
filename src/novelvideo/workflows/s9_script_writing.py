@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from novelvideo.i18n_message import lmsg
 from novelvideo.models import NarrationScript, VisualBeat, build_scene_ref
 from novelvideo.project_config import (
     load_content_harmonize_from_state_dir,
@@ -219,10 +220,22 @@ class S9ScriptWritingWorkflow:
         max_audios = int(limits["max_audios"])
 
         log(
-            f"开始按 YD 分镜（紧凑节奏）拆分第 {episode_num} 集：正文 {len(resolved_text)} 字，"
-            f"角色 {len(characters)} 个 / 场景 {len(scenes)} 个 / 道具 {len(props)} 个，"
-            f"单段上限 {cap} 秒（非凑满目标），画风 {style_context.style_label}（{style_context.aspect_ratio}），"
-            f"尾帧锚点={'开启' if tail_anchor else '关闭'}"
+            lmsg(
+                "tasks.log.s9.start",
+                f"开始按 YD 分镜（紧凑节奏）拆分第 {episode_num} 集：正文 {len(resolved_text)} 字，"
+                f"角色 {len(characters)} 个 / 场景 {len(scenes)} 个 / 道具 {len(props)} 个，"
+                f"单段上限 {cap} 秒（非凑满目标），画风 {style_context.style_label}（{style_context.aspect_ratio}），"
+                f"尾帧锚点={'开启' if tail_anchor else '关闭'}",
+                episode=episode_num,
+                chars=len(resolved_text),
+                characters=len(characters),
+                scenes=len(scenes),
+                props=len(props),
+                maxSeconds=cap,
+                style=style_context.style_label,
+                aspectRatio=style_context.aspect_ratio,
+                tailAnchor=bool(tail_anchor),
+            )
         )
         report_progress(0.22, f"Stage 1：按 YD 紧凑节奏（≤{cap}秒）拆分 Clip 并构建分镜预览")
         stage1_started = time.monotonic()
@@ -262,8 +275,15 @@ class S9ScriptWritingWorkflow:
         total_subshots = sum(len(seg.shots or []) for seg in plan.segments)
         stage1_elapsed = time.monotonic() - stage1_started
         log(
-            f"Stage 1 完成（总耗时 {stage1_elapsed:.1f}s）：共 {len(plan.segments)} 个 Clip / {total_subshots} 镜，"
-            f"预计成片总长 {plan.duration_assessment.estimated_total_seconds} 秒，正在保存分镜预览..."
+            lmsg(
+                "tasks.log.s9.stage1Done",
+                f"Stage 1 完成（总耗时 {stage1_elapsed:.1f}s）：共 {len(plan.segments)} 个 Clip / {total_subshots} 镜，"
+                f"预计成片总长 {plan.duration_assessment.estimated_total_seconds} 秒，正在保存分镜预览...",
+                elapsed=f"{stage1_elapsed:.1f}",
+                segments=len(plan.segments),
+                subshots=total_subshots,
+                estimatedSeconds=plan.duration_assessment.estimated_total_seconds,
+            )
         )
         plan.continuity_bible = enrich_s9_continuity_bible(
             plan.continuity_bible,
@@ -595,9 +615,16 @@ class S9ScriptWritingWorkflow:
             on_log=log,
             content_harmonize=content_harmonize,
         )
+        stage2_elapsed = time.monotonic() - stage2_started
         log(
-            f"Stage 2 全部完成（总耗时 {time.monotonic() - stage2_started:.1f}s）："
-            f"已编译 {len(stage2_prompts)}/{total_segments} 个 Clip 提示词"
+            lmsg(
+                "tasks.log.s9.stage2Done",
+                f"Stage 2 全部完成（总耗时 {stage2_elapsed:.1f}s）："
+                f"已编译 {len(stage2_prompts)}/{total_segments} 个 Clip 提示词",
+                elapsed=f"{stage2_elapsed:.1f}",
+                compiled=len(stage2_prompts),
+                total=total_segments,
+            )
         )
 
         needs_full_repersist = not has_update_beat

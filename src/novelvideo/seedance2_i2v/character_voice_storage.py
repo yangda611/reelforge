@@ -17,7 +17,6 @@ import json
 import logging
 import uuid
 import re
-import shutil
 import subprocess
 import tempfile
 import weakref
@@ -176,12 +175,16 @@ def decode_recorded_audio_data_url(data_url: str) -> tuple[bytes, str]:
 
 def _transcode_to_mp3(content: bytes) -> bytes:
     """Pipe *content* through ffmpeg and return mp3 bytes."""
-    if not shutil.which("ffmpeg"):
-        raise ValueError("系统未安装 ffmpeg，无法转码录音为 mp3")
+    from novelvideo.utils.ffmpeg import resolve_media_tool
+
+    try:
+        ffmpeg_bin = resolve_media_tool("ffmpeg")
+    except FileNotFoundError as exc:
+        raise ValueError("系统未安装 ffmpeg，无法转码录音为 mp3") from exc
     try:
         result = subprocess.run(
             [
-                "ffmpeg",
+                ffmpeg_bin,
                 "-hide_banner",
                 "-loglevel",
                 "error",
@@ -243,12 +246,16 @@ def probe_voice_sample_duration_seconds(path: str | Path) -> float:
         if cached is not None:
             return cached
 
-    if not shutil.which("ffprobe"):
-        raise ValueError("系统未安装 ffprobe，无法读取音频时长")
+    from novelvideo.utils.ffmpeg import resolve_media_tool
+
+    try:
+        ffprobe_bin = resolve_media_tool("ffprobe")
+    except FileNotFoundError as exc:
+        raise ValueError("系统未安装 ffprobe，无法读取音频时长") from exc
     try:
         result = subprocess.run(
             [
-                "ffprobe",
+                ffprobe_bin,
                 "-v",
                 "error",
                 "-show_entries",
@@ -296,8 +303,12 @@ def trim_voice_sample_content(
         raise ValueError("音频内容为空")
     if not is_supported_voice_sample(filename):
         raise ValueError("仅支持 mp3 / wav / m4a / aac / ogg")
-    if not shutil.which("ffmpeg"):
-        raise ValueError("系统未安装 ffmpeg，无法裁剪声线")
+    from novelvideo.utils.ffmpeg import resolve_media_tool
+
+    try:
+        ffmpeg_bin = resolve_media_tool("ffmpeg")
+    except FileNotFoundError as exc:
+        raise ValueError("系统未安装 ffmpeg，无法裁剪声线") from exc
     try:
         start = max(0.0, float(start_seconds))
         duration = float(duration_seconds)
@@ -316,7 +327,7 @@ def trim_voice_sample_content(
         try:
             subprocess.run(
                 [
-                    "ffmpeg",
+                    ffmpeg_bin,
                     "-y",
                     "-hide_banner",
                     "-loglevel",

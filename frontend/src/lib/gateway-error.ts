@@ -54,7 +54,7 @@ export function classifyGatewayError(
     statusCode === 524 ||
     statusCode === 504 ||
     statusCode === 408 ||
-    /timed out|timeout|request timed out|网关超时/.test(lowered)
+    /timed out|timeout|request timed out|网关超时/.test(lowered) // i18n-exempt
   ) {
     return { kind: "timeout", statusCode, model };
   }
@@ -98,7 +98,7 @@ export function classifyGatewayError(
     return { kind: "proxy_tls", statusCode, model };
   }
   if (
-    /connecterror|connecttimeout|clientconnectorerror|connectionrefusederror|gaierror|nameresolutionerror|无法连接网关/.test(
+    /connecterror|connecttimeout|clientconnectorerror|connectionrefusederror|gaierror|nameresolutionerror|无法连接网关/.test( // i18n-exempt
       lowered,
     )
   ) {
@@ -117,42 +117,21 @@ export function gatewayErrorHumanMessage(
   const { kind } = classifyGatewayError(raw);
   switch (kind) {
     case "auth_invalid":
-      return t("common.gatewayErrors.authInvalid", {
-        defaultValue:
-          "网关返回 401：API Key 无效，请在 设置 → 模型与渠道 中检查或更换 Key。",
-      });
+      return t("common.gatewayErrors.authInvalid");
     case "timeout":
-      return t("common.gatewayErrors.timeout", {
-        defaultValue: "网关超时，请稍后重试或更换模型。",
-      });
+      return t("common.gatewayErrors.timeout");
     case "model_not_found":
-      return t("common.gatewayErrors.modelNotFound", {
-        defaultValue: "网关没有该模型，请在设置中更换文本模型。",
-      });
+      return t("common.gatewayErrors.modelNotFound");
     case "rate_limit":
-      return t("common.generationRateLimited", {
-        defaultValue: "模型服务暂时限流（HTTP 429），请稍后重试。",
-      });
+      return t("common.generationRateLimited");
     case "output_retries":
-      return t("common.gatewayErrors.outputRetries", {
-        defaultValue:
-          "模型结构化输出多次校验未通过（可能因输出过长被截断或模型未按约定格式返回），请重试或更换更稳定的文本模型。",
-      });
+      return t("common.gatewayErrors.outputRetries");
     case "bad_gateway":
-      return t("common.gatewayErrors.badGateway", {
-        defaultValue:
-          "模型网关返回 502/上游服务暂时不可用（中转站源站或上游渠道异常），请稍后重试或在 设置 → 模型与渠道 中切换模型/渠道。",
-      });
+      return t("common.gatewayErrors.badGateway");
     case "proxy_tls":
-      return t("common.gatewayErrors.proxyTls", {
-        defaultValue:
-          "无法连接模型网关（经系统代理建立连接或 TLS 握手失败）。请检查本地代理，或在 设置 → 模型与渠道 中将该渠道设为「直连（不使用系统代理）」。",
-      });
+      return t("common.gatewayErrors.proxyTls");
     case "network_unreachable":
-      return t("common.gatewayErrors.networkUnreachable", {
-        defaultValue:
-          "无法连接到模型网关，请检查网关地址、网络连接或渠道代理设置。",
-      });
+      return t("common.gatewayErrors.networkUnreachable");
     default:
       return null;
   }

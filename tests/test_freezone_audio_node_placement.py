@@ -544,7 +544,7 @@ def test_no_production_code_carries_a_resolved_voice_payload_key() -> None:
             if key.search(line)
         ]
         if lines:
-            hits[str(path.relative_to(src))] = lines
+            hits[path.relative_to(src).as_posix()] = lines
 
     payload_hits = [
         line

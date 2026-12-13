@@ -9,7 +9,7 @@ import base64
 import mimetypes
 import os
 import stat
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timezone
 from html import escape
 from html.parser import HTMLParser
@@ -31,6 +31,14 @@ _LEGACY_EXPORT = re.compile(r'(?:v[1-9][0-9]*\.zip|\.[a-f0-9]{32}\.tmp)\Z')
 _MEDIA = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.ico', '.mp4', '.webm', '.mp3', '.wav', '.ogg', '.woff', '.woff2', '.ttf'}
 
 
+def _artifact_path(path: Path) -> Path:
+    if os.name == 'nt' and len(str(path)) >= 240:
+        from ._windows_artifact_io import native_path
+
+        return Path(native_path(path))
+    return path
+
+
 class ArtifactConflict(ValueError):
     """The supplied base revision is no longer current."""
 
@@ -48,6 +56,7 @@ class ArtifactStore:
         return hashlib.sha256((self.project_id or str(self.project_dir)).encode()).hexdigest()
 
     def _regular(self, path: Path) -> None:
+        path = _artifact_path(path)
         if path.is_symlink() or (path.exists() and not path.is_file()):
             raise ValueError('Artifact storage must use regular files')
 
@@ -69,29 +78,50 @@ class ArtifactStore:
 
     def _read_text(self, path: Path, limit: int) -> str:
         self._regular(path)
+        with self._open_regular(path) as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+                raise ValueError('Invalid artifact file type or size')
+            content = stream.read(limit + 1)
+            if len(content) > limit:
+                raise ValueError('Artifact file exceeds size limit')
+            return content.decode('utf-8')
+
+    @contextmanager
+    def _open_regular(self, path: Path):
+        if os.name == 'nt':
+            from ._windows_artifact_io import open_file
+
+            with open_file(self.project_dir, path) as stream:
+                yield stream
+            return
         with self._directory_fd(path.parent) as directory:
             fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
             with os.fdopen(fd, 'rb') as stream:
-                info = os.fstat(stream.fileno())
-                if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
-                    raise ValueError('Invalid artifact file type or size')
-                content = stream.read(limit + 1)
-                if len(content) > limit:
-                    raise ValueError('Artifact file exceeds size limit')
-                return content.decode('utf-8')
+                yield stream
+
+    def _windows_guard(self, directory: Path):
+        if os.name == 'nt':
+            from ._windows_artifact_io import directory_guard
+
+            return directory_guard(self.project_dir, directory)
+        return nullcontext()
 
     @contextmanager
     def _locked(self):
         from novelvideo.ports import get_canvas_write_mutex
         self.project_dir.mkdir(parents=True, exist_ok=True)
-        for directory in (self.project_dir / 'freezone', self.root):
-            if directory.is_symlink():
-                raise ValueError('Artifact storage contains a symlink')
-            directory.mkdir(exist_ok=True)
-        # Keep the original lock name while older workers may still be running.
-        # Switching names during a rolling deployment would let two generations
-        # publish the same numeric revision concurrently.
-        with get_canvas_write_mutex().write_mutex(self.project_dir, 'html_artifacts') as guard:
+        with ExitStack() as stack:
+            stack.enter_context(self._windows_guard(self.project_dir))
+            for directory in (self.project_dir / 'freezone', self.root):
+                if directory.is_symlink():
+                    raise ValueError('Artifact storage contains a symlink')
+                directory.mkdir(exist_ok=True)
+                stack.enter_context(self._windows_guard(directory))
+            # Older workers serialize on the original lock name.
+            guard = stack.enter_context(
+                get_canvas_write_mutex().write_mutex(self.project_dir, 'html_artifacts')
+            )
             yield guard
 
     def _remove_legacy_exports(self, artifact_id: str) -> int:
@@ -101,6 +131,19 @@ class ArtifactStore:
             raise ValueError('Invalid legacy export directory')
         if not exports.exists():
             return 0
+        if os.name == 'nt':
+            with self._windows_guard(exports.parent):
+                with self._windows_guard(exports):
+                    entries = list(exports.iterdir())
+                    for entry in entries:
+                        if not _LEGACY_EXPORT.fullmatch(entry.name):
+                            raise ValueError('Invalid file in legacy export directory')
+                        with self._open_regular(entry):
+                            pass
+                    for entry in entries:
+                        entry.unlink()
+                exports.rmdir()
+            return len(entries)
         descriptor = os.open(
             exports,
             os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
@@ -149,7 +192,8 @@ class ArtifactStore:
     def _directory(self, artifact_id: str) -> Path:
         self._validate_id(artifact_id)
         directory = self.root / artifact_id
-        if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
+        native = _artifact_path(directory)
+        if native.is_symlink() or (native.exists() and not native.is_dir()):
             raise ValueError('Artifact storage contains a symlink or invalid directory')
         return directory
 
@@ -171,7 +215,7 @@ class ArtifactStore:
             raise ValueError('Version must be positive')
         entry = self._directory(artifact_id) / f'{version}.json'
         self._regular(entry)
-        if not entry.exists():
+        if not _artifact_path(entry).exists():
             raise FileNotFoundError('Artifact or revision not found')
         return self._validate_row(
             artifact_id,
@@ -181,35 +225,39 @@ class ArtifactStore:
 
     def _rows(self, artifact_id: str) -> list[dict]:
         directory = self._directory(artifact_id)
-        rows = [
-            self._row(artifact_id, int(entry.stem))
-            for entry in directory.glob('*.json')
-            if entry.stem.isdecimal()
-        ]
+        if not _artifact_path(directory).exists():
+            return []
+        with self._windows_guard(directory):
+            rows = [
+                self._row(artifact_id, int(entry.stem))
+                for entry in _artifact_path(directory).glob('*.json')
+                if entry.stem.isdecimal()
+            ]
         return sorted(rows, key=lambda row: row['version'], reverse=True)
 
     def _write_head(self, artifact_id: str, version: int, guard) -> None:
         directory = self._directory(artifact_id)
-        head = directory / 'HEAD.json'
-        temporary = directory / ('.' + uuid.uuid4().hex + '.head.tmp')
-        try:
-            with temporary.open('x', encoding='utf-8') as stream:
-                json.dump(
-                    {'id': artifact_id, 'scope': self._scope, 'version': version},
-                    stream,
-                    ensure_ascii=False,
-                )
-                stream.flush()
-                os.fsync(stream.fileno())
-            guard.reassert()
-            os.replace(temporary, head)
-        finally:
-            temporary.unlink(missing_ok=True)
+        head = _artifact_path(directory / 'HEAD.json')
+        temporary = _artifact_path(directory / ('.' + uuid.uuid4().hex + '.head.tmp'))
+        with self._windows_guard(directory):
+            try:
+                with temporary.open('x', encoding='utf-8') as stream:
+                    json.dump(
+                        {'id': artifact_id, 'scope': self._scope, 'version': version},
+                        stream,
+                        ensure_ascii=False,
+                    )
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                guard.reassert()
+                os.replace(temporary, head)
+            finally:
+                temporary.unlink(missing_ok=True)
 
     def _head_version(self, artifact_id: str, guard) -> int:
         head = self._directory(artifact_id) / 'HEAD.json'
         self._regular(head)
-        if head.exists():
+        if _artifact_path(head).exists():
             value = json.loads(self._read_text(head, 4096))
             if isinstance(value, dict) and value.get('scope') != self._scope:
                 raise ValueError('Artifact storage scope mismatch')
@@ -228,7 +276,7 @@ class ArtifactStore:
                 # publishes numeric revisions without updating HEAD. Revisions
                 # are contiguous, so checking only the next filename keeps the
                 # common read O(1) while safely advancing a stale pointer.
-                while (self._directory(artifact_id) / f'{version + 1}.json').exists():
+                while _artifact_path(head.parent / f'{version + 1}.json').exists():
                     version += 1
                     self._row(artifact_id, version)
                 if version != value['version']:
@@ -240,7 +288,9 @@ class ArtifactStore:
                 pass
         rows = self._rows(artifact_id)
         if not rows:
-            head.unlink(missing_ok=True)
+            if _artifact_path(head.parent).exists():
+                with self._windows_guard(head.parent):
+                    _artifact_path(head).unlink(missing_ok=True)
             raise FileNotFoundError('Artifact or revision not found')
         version = rows[0]['version']
         self._write_head(artifact_id, version, guard)
@@ -265,15 +315,19 @@ class ArtifactStore:
     def _publish(self, row: dict, guard) -> dict:
         self._validate(row['title'], row['html'])
         directory = self._directory(row['id'])
-        directory.mkdir(exist_ok=True)
-        file = directory / (uuid.uuid4().hex + '.html')
-        metadata = directory / (str(row['version']) + '.json')
+        _artifact_path(directory).mkdir(exist_ok=True)
+        with self._windows_guard(directory):
+            return self._publish_revision(row, guard, directory)
+
+    def _publish_revision(self, row: dict, guard, directory: Path) -> dict:
+        file = _artifact_path(directory / (uuid.uuid4().hex + '.html'))
+        metadata = _artifact_path(directory / (str(row['version']) + '.json'))
         self._regular(metadata)
         if metadata.exists():
             raise ArtifactConflict('Artifact revision already exists')
-        temporary = directory / ('.' + uuid.uuid4().hex + '.tmp')
+        temporary = _artifact_path(directory / ('.' + uuid.uuid4().hex + '.tmp'))
         try:
-            with file.open('x', encoding='utf-8') as stream:
+            with file.open('x', encoding='utf-8', newline='') as stream:
                 stream.write(row['html'])
                 stream.flush()
                 os.fsync(stream.fileno())
@@ -516,40 +570,15 @@ class _PortableHTML(HTMLParser):
     @contextmanager
     def open_resource(self, candidate: Path):
         """Open one project resource without following a swapped symlink."""
-        descriptors = []
-        try:
+        with ExitStack() as stack:
             try:
-                fd = os.open(
-                    self.store.project_dir,
-                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                )
-                descriptors.append(fd)
-                components = candidate.relative_to(self.store.project_dir).parts
-                for component in components[:-1]:
-                    fd = os.open(
-                        component,
-                        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                        dir_fd=fd,
-                    )
-                    descriptors.append(fd)
-                media_fd = os.open(
-                    components[-1],
-                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                    dir_fd=fd,
-                )
-                descriptors.append(media_fd)
-                info = os.fstat(media_fd)
+                stream = stack.enter_context(self.store._open_regular(candidate))
+                info = os.fstat(stream.fileno())
             except OSError as exc:
-                raise ValueError(
-                    'Media path is missing, unreadable, or contains a symlink'
-                ) from exc
+                raise ValueError('Media path is missing, unreadable, or contains a symlink') from exc
             if not stat.S_ISREG(info.st_mode):
                 raise ValueError('Media must be a regular file')
-            with os.fdopen(os.dup(media_fd), 'rb') as stream:
-                yield stream, info
-        finally:
-            for descriptor in reversed(descriptors):
-                os.close(descriptor)
+            yield stream, info
 
     def media_path(self, value: str):
         parts = urlsplit(value)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
 import { CANVAS_NODE_TYPES } from "@/features/canvas/domain/canvasNodes";
+import i18next from "i18next";
 import { useCanvasStore } from "@/stores/canvasStore";
 
 /**
@@ -12,20 +13,17 @@ import { useCanvasStore } from "@/stores/canvasStore";
  */
 export type CanvasTemplateKind = "novel" | "original" | "blank";
 
-const TEMPLATE_SEEDS: Record<
+const TEMPLATE_SEED_KEYS: Record<
   Exclude<CanvasTemplateKind, "blank">,
-  { displayName: string; prompt: string }
+  { displayNameKey: string; promptKey: string }
 > = {
-  // i18n-exempt —— 模板预填的示例文案，用户可直接改写
   novel: {
-    displayName: "小说改编 · 剧本",
-    prompt:
-      "把导入的小说第一章改编成短剧第一集：保留原著的核心冲突，拆成 10 个分镜，每个分镜一句话交代画面、人物和台词。",
+    displayNameKey: "canvas.templatePicker.novelNodeName",
+    promptKey: "canvas.templatePicker.novelPrompt",
   },
   original: {
-    displayName: "原创剧本",
-    prompt:
-      "写一个 1 分钟短剧剧本：雨夜、旧车站、一封迟到的信。先写故事梗概，再拆成 10 个分镜。",
+    displayNameKey: "canvas.templatePicker.originalNodeName",
+    promptKey: "canvas.templatePicker.originalPrompt",
   },
 };
 
@@ -66,19 +64,24 @@ export function applyCanvasTemplate(
 ): string[] {
   if (kind === "blank") return [];
   const state = useCanvasStore.getState();
-  const seed = TEMPLATE_SEEDS[kind];
+  const seed = TEMPLATE_SEED_KEYS[kind];
   const scriptId = state.addNode(
     CANVAS_NODE_TYPES.script,
     { x: center.x - 500, y: center.y - 150 },
-    { displayName: seed.displayName, prompt: seed.prompt },
+    {
+      displayName: i18next.t(seed.displayNameKey),
+      prompt: i18next.t(seed.promptKey),
+    },
   );
   const genId = state.addNode(
     CANVAS_NODE_TYPES.storyboardGen,
     { x: center.x + 40, y: center.y - 150 },
-    { displayName: "脚本生成器" },
+    { displayName: i18next.t("canvas.templatePicker.storyboardGenNodeName") },
   );
   state.addEdge(scriptId, genId);
-  state.autoGroupSpawn(scriptId, [genId], { label: "剧本 → 脚本生成器" });
+  state.autoGroupSpawn(scriptId, [genId], {
+    label: i18next.t("canvas.templatePicker.groupLabel"),
+  });
   return [scriptId, genId];
 }
 

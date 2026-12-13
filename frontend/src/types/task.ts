@@ -19,16 +19,16 @@ export interface Task {
   project: string;
   project_id?: string;
   episode: number;
-  beat_num?: number;
-  scope?: string;
+  beat_num?: number | null;
+  scope?: string | null;
   status: TaskStatus;
   progress: number;
   current_task?: string;
   current_task_code?: string | null;
   current_task_params?: Record<string, unknown> | null;
   result?: unknown;
-  metadata?: Record<string, unknown>;
-  error?: string;
+  metadata?: Record<string, unknown> | null;
+  error?: string | null;
   logs?: string[];
   /** 带 i18n code 的日志；老后端不发这个字段，读的时候回落到 `logs`。 */
   logs_i18n?: TaskLogEntry[];
@@ -38,6 +38,12 @@ export interface Task {
 }
 
 export interface TaskStreamEvent {
+  project_id?: string;
+  task_key?: string;
+  task_id?: string;
+  version?: string | number;
+  created_at?: string;
+  updated_at?: string;
   status: TaskStatus;
   progress: number;
   current_task?: string;
@@ -45,7 +51,7 @@ export interface TaskStreamEvent {
   current_task_code?: string | null;
   current_task_params?: Record<string, unknown> | null;
   result?: unknown;
-  error?: string;
+  error?: string | null;
   error_code?: string | null;
   logs?: string[];
   /** 带 i18n code 的日志；老后端不发这个字段，读的时候回落到 `logs`。 */

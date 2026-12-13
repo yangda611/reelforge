@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any
 
 from novelvideo.i18n_message import MessageLike
@@ -32,7 +33,16 @@ async def _run_ingest_fast(
     from novelvideo.knowledge_pipeline import is_structured_pipeline
 
     payload = envelope.get("payload") or {}
-    novel_path = str(payload["novel_path"])
+    if payload.get("upload_id"):
+        from novelvideo.novel_uploads import resolve_novel_upload
+
+        immutable, _ = await asyncio.to_thread(
+            resolve_novel_upload, Path(ctx.output_dir), str(payload["upload_id"]),
+            expected_digest=str(payload["sha256"]),
+        )
+        novel_path = str(immutable)
+    else:
+        novel_path = str(payload["novel_path"])
     config = dict(payload.get("config") or {})
     manager = get_task_manager()
 

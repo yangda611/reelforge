@@ -212,8 +212,10 @@ describe('exported HTML using the shared player', () => {
     document.querySelector('video')!.dispatchEvent(new window.Event('ended', { bubbles: true }));
     await pause();
     (document.querySelector('[data-choice-stage] button') as HTMLButtonElement).click();
-    await pause(550);
-    expect(document.querySelector('[data-story-ending]')?.textContent).toContain('抵达结局');
+    await vi.waitFor(
+      () => expect(document.querySelector('[data-story-ending]')?.textContent).toContain('抵达结局'),
+      { timeout: 2000 },
+    );
     (Array.from(document.querySelectorAll('[data-story-ending] button')).find((button) => button.textContent === '重新开始') as HTMLButtonElement).click();
     await pause();
     expect(document.querySelector('video')?.getAttribute('src')).toBe(media);
@@ -256,7 +258,7 @@ describe('exported HTML using the shared player', () => {
       endingByNodeId: { ending: { title: '试驾', cta: { label: '预约试驾', url: 'https://example.com/book' } } },
     }));
     const events: string[] = [];
-    window.addEventListener('dramaclaw:story', (event) => events.push((event as CustomEvent).detail.type));
+    window.addEventListener('reelforge:story', (event) => events.push((event as CustomEvent).detail.type));
     const link = document.querySelector('a')!;
     expect(link.href).toBe('https://example.com/book');
     link.addEventListener('click', (event) => event.preventDefault());
@@ -268,8 +270,10 @@ describe('exported HTML using the shared player', () => {
     expect(document.querySelector('script[src]')).toBeNull();
     expect(document.querySelector('[data-story-placeholder]')?.textContent).toContain('故事开始');
     (document.querySelector('[data-choice-stage] button') as HTMLButtonElement).click();
-    await pause(550);
-    expect(document.querySelector('[data-story-ending]')?.textContent).toContain('抵达结局');
+    await vi.waitFor(
+      () => expect(document.querySelector('[data-story-ending]')?.textContent).toContain('抵达结局'),
+      { timeout: 2000 },
+    );
     (Array.from(document.querySelectorAll('[data-story-ending] button')).find((button) => button.textContent === '重新开始') as HTMLButtonElement).click();
     await pause();
     expect(document.querySelector('[data-story-placeholder]')).not.toBeNull();

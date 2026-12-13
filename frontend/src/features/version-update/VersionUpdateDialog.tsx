@@ -57,7 +57,9 @@ export function VersionUpdateDialog() {
         <div className="p-2">
           <div className="relative flex aspect-[2/1] flex-col items-start justify-end overflow-hidden rounded-[12px] bg-gradient-to-br from-[#0f2027] via-[#203a43] to-[#2c5364] p-4">
             <p className="text-[22px] font-bold leading-none tracking-tight text-white">ReelForge</p>
-            <p className="mt-1.5 text-[12px] leading-5 text-white/75">把小说或想法变成短剧</p>
+            <p className="mt-1.5 text-[12px] leading-5 text-white/75">
+              {t("app.versionUpdate.introTagline")}
+            </p>
           </div>
         </div>
 

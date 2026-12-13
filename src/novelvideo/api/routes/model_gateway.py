@@ -7,11 +7,13 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from novelvideo import config as app_config
+from novelvideo.api.auth import get_api_user
 from novelvideo.chat.codex_app_server import restart_shared_codex_runtime_when_idle
+from novelvideo.i18n_message import lmsg, message_text
 from novelvideo.model_gateway_settings import (
     AGENT_LLM_MODE_INHERIT,
     AGENT_LLM_MODE_THIRD_PARTY,
@@ -77,7 +79,6 @@ from novelvideo.newapi_provisioner import (
     build_provisioner_status,
     create_or_reuse_relay_token,
     curate_channel_types,
-    delete_channel_by_name,
     ensure_newapi_setup,
     ensure_admin_access_token,
     fetch_provider_channel_models,
@@ -86,6 +87,7 @@ from novelvideo.newapi_provisioner import (
     list_channel_types,
     mask_token,
     NewApiSetupCredentials,
+    AsyncNewApiChannels,
     provisioner_enabled,
     ServiceControlEgressDenied,
     require_provisioner_enabled,
@@ -94,6 +96,30 @@ from novelvideo.newapi_provisioner import (
 )
 
 router = APIRouter(prefix="/model-gateway")
+_COMFYUI_SYNC_SECONDS = 25
+
+
+async def _require_comfyui_management(request: Request) -> None:
+    user = await get_api_user(request)
+    if user.get("role") not in {"owner", "admin"} or user.get("credential_kind") in {
+        "agent_session", "local_trusted_agent",
+    }:
+        raise HTTPException(403, detail="ComfyUI management requires a local administrator")
+
+
+async def _sync_comfyui_channels(payloads: list[dict]) -> None:
+    async with asyncio.timeout(_COMFYUI_SYNC_SECONDS), httpx.AsyncClient(timeout=10.0) as client:
+        channels = AsyncNewApiChannels(get_provisioner_config(), client)
+        await channels.connect()
+        for payload in payloads:
+            await channels.upsert(payload)
+
+
+async def _delete_comfyui_channel() -> bool:
+    async with asyncio.timeout(_COMFYUI_SYNC_SECONDS), httpx.AsyncClient(timeout=10.0) as client:
+        channels = AsyncNewApiChannels(get_provisioner_config(), client)
+        await channels.connect()
+        return await channels.delete(name="DC-comfyui", channel_type=63)
 
 
 def _refresh_runtime_after_gateway_write() -> dict[str, Any]:
@@ -677,12 +703,17 @@ async def probe_saved_model_gateway() -> dict[str, Any]:
     """
     llm = get_effective_llm_config()
     if not llm.base_url or not llm.api_key:
+        msg = lmsg(
+            "settings.gateway.probe.unconfigured",
+            "未配置模型网关，请先在设置中配置网关",
+        )
         return {
             "ok": True,
             "data": {
                 "status": "unconfigured",
                 "model": None,
-                "message": "未配置模型网关，请先在设置中配置网关",
+                "message": message_text(msg),
+                "message_code": msg.code,
             },
         }
     probe_kwargs: dict[str, Any] = {"model": llm.model}
@@ -1304,9 +1335,15 @@ async def init_custom_newapi(body: NewApiInitBody = NewApiInitBody()) -> dict[st
 @router.put("/custom/newapi/provider-channels")
 async def save_custom_newapi_provider_channels(
     body: SaveProviderChannelsBody,
+    request: Request,
 ) -> dict[str, Any]:
     try:
         require_ce_edition_management()
+        requested_providers = {
+            str(channel.provider or "").strip().lower() for channel in body.channels
+        }
+        if "comfyui" in requested_providers:
+            await _require_comfyui_management(request)
         saved = save_newapi_provider_channels(
             [
                 {
@@ -1324,17 +1361,13 @@ async def save_custom_newapi_provider_channels(
             ],
             preserve_unmentioned=body.preserve_unmentioned,
         )
-        requested_providers = {
-            str(channel.provider or "").strip().lower() for channel in body.channels
-        }
         comfyui_channels = [
             channel
             for channel in saved
             if channel["provider"] == "comfyui" and "comfyui" in requested_providers
         ]
         if comfyui_channels:
-            cfg = get_provisioner_config()
-            admin = ensure_admin_access_token(cfg)
+            payloads = []
             existing_media_mappings = get_newapi_media_model_mappings()
             media_mappings = {
                 model: mapping
@@ -1355,9 +1388,7 @@ async def save_custom_newapi_provider_channels(
                     priority=channel.get("priority", 0),
                     other_settings=channel["settings"],
                 )
-                result = upsert_channel(cfg, admin, payload)
-                if not result.get("ok"):
-                    raise RuntimeError("NewAPI rejected ComfyUI channel configuration")
+                payloads.append(payload)
                 for model in model_mapping:
                     previous = existing_media_mappings.get(model, {})
                     media_mappings[model] = {
@@ -1373,6 +1404,8 @@ async def save_custom_newapi_provider_channels(
                             workflow_ids=workflow_ids,
                         ),
                     }
+            if provisioner_enabled() and not is_direct_multi_channel_mode():
+                await _sync_comfyui_channels(payloads)
             save_newapi_media_model_mappings(media_mappings)
         elif not provisioner_enabled():
             set_direct_multi_channel_mode(True)
@@ -1380,6 +1413,10 @@ async def save_custom_newapi_provider_channels(
         embedding_model = get_newapi_embedding_model_config()
         feature_models = get_feature_model_mappings()
         _refresh_runtime_after_gateway_write()
+    except HTTPException:
+        raise
+    except (TimeoutError, httpx.TimeoutException) as exc:
+        raise HTTPException(504, detail="NewAPI ComfyUI synchronization timed out") from exc
     except PermissionError as exc:
         raise _permission_error(exc) from exc
     except ValueError as exc:
@@ -1399,19 +1436,13 @@ async def save_custom_newapi_provider_channels(
 
 
 @router.delete("/custom/newapi/comfyui")
-async def clear_custom_newapi_comfyui() -> dict[str, Any]:
+async def clear_custom_newapi_comfyui(request: Request) -> dict[str, Any]:
     try:
         require_ce_edition_management()
+        await _require_comfyui_management(request)
         deleted: Any = None
-        admin_ctx = _try_newapi_admin_config()
-        if admin_ctx is not None:
-            cfg, admin = admin_ctx
-            deleted = delete_channel_by_name(
-                cfg,
-                admin,
-                name="DC-comfyui",
-                channel_type=63,
-            )
+        if provisioner_enabled() and not is_direct_multi_channel_mode():
+            deleted = await _delete_comfyui_channel()
         channels = save_newapi_provider_channels(
             [
                 channel
@@ -1436,6 +1467,10 @@ async def clear_custom_newapi_comfyui() -> dict[str, Any]:
                 "runtime": runtime,
             },
         }
+    except HTTPException:
+        raise
+    except (TimeoutError, httpx.TimeoutException) as exc:
+        raise HTTPException(504, detail="NewAPI ComfyUI synchronization timed out") from exc
     except PermissionError as exc:
         raise _permission_error(exc) from exc
     except Exception as exc:

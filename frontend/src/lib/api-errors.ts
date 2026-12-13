@@ -21,7 +21,7 @@ export function gatewayModelRejectedToastMessage(
   return t("common.gatewayModelRejected", {
     model: model?.trim() || "?",
     gatewayMessage: detail,
-    defaultValue: `模型 ${model?.trim() || "?"} 被网关拒绝：${detail}`,
+    defaultValue: `Model ${model?.trim() || "?"} rejected by gateway: ${detail}`,
   });
 }
 
@@ -543,7 +543,7 @@ export function classifyGatewayError(
     /content[_-]?policy[_-]?violation/i.test(raw)
     || /moderation[_-]?blocked/i.test(raw)
     || /failed safety review/i.test(raw)
-    || /内容未通过安全审核/i.test(raw)
+    || /内容未通过安全审核/i.test(raw) // i18n-exempt
   ) {
     return "content_policy";
   }

@@ -542,7 +542,7 @@ state and project style."""
   VARIANT DELTA PROMPT explicitly declares physical alterations.
 - Apply the PROJECT STYLE PRESET and any VARIANT DELTA PROMPT / TARGET TIME-OF-DAY PLATE
   lighting, weather, and state changes cleanly onto REFERENCE 1's layout."""
-        center_block = f"""CENTER REGION — ANCHORED BY BASE REVERSE (REFERENCE 1):
+        center_block = """CENTER REGION — ANCHORED BY BASE REVERSE (REFERENCE 1):
 - Keep REFERENCE 1's back-wall architecture, doorways, windows, aisles, shelves, counters, and
   fixed fixtures in the same positions and perspective, while applying the target plate's
   lighting, weather, atmosphere, and any explicitly requested VARIANT DELTA PROMPT / TARGET

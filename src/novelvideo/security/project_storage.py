@@ -23,6 +23,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import stat
 
 from novelvideo import config
 
@@ -113,9 +114,13 @@ def _validate_one(kind: str, root: Path, suffix: tuple[str, ...], raw: Path) -> 
     current = root_real
     for segment in suffix:
         current = current / segment
-        if current.is_symlink():
+        try:
+            info = current.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
             raise ProjectStorageOwnershipError(
-                f"{kind}: storage boundary {current} is a symlink; refusing"
+                f"{kind}: storage boundary {current} is a symlink or reparse point; refusing"
             )
 
     real = raw_absolute.resolve(strict=False)

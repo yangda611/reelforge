@@ -11,6 +11,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from novelvideo.egress_context import TrustedEgressContext
@@ -107,7 +109,7 @@ def test_subprocess_launch_does_not_adopt_scope_identity() -> None:
 
     with model_gateway_request_scope(_organization_context()):
         proc = subprocesses.run_project_subprocess(
-            ["/bin/echo", "hi"],
+            [sys.executable, "-c", "print('hi')"],
             capture_output=True,
             text=True,
         )

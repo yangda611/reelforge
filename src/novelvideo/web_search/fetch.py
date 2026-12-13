@@ -8,6 +8,7 @@ egress path; ``novelvideo.utils.media_download`` owns that rule.
 
 from __future__ import annotations
 
+import codecs
 import re
 from dataclasses import dataclass
 from html import unescape
@@ -73,6 +74,17 @@ _BLANK_LINES_RE = re.compile(r"\n{3,}")
 
 class WebFetchError(RuntimeError):
     """The page could not be read as public text."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int = 400,
+        code: str = "web_fetch_error",
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,6 +194,26 @@ def _charset(content_type: str) -> str:
     return "utf-8"
 
 
+def _resolve_text_encoding(content_type: str) -> str:
+    candidate = _charset(content_type)
+    try:
+        codec_info = codecs.lookup(candidate)
+    except LookupError:
+        return "utf-8"
+    if not getattr(codec_info, "_is_text_encoding", True):
+        return "utf-8"
+    return codec_info.name
+
+
+def _decode_bounded(raw: bytes, content_type: str) -> str:
+    bounded = raw[:MAX_PAGE_BYTES]
+    encoding = _resolve_text_encoding(content_type)
+    try:
+        return bounded.decode(encoding, errors="replace")
+    except (LookupError, UnicodeError):
+        return bounded.decode("utf-8", errors="replace")
+
+
 def _textual(content_type: str) -> bool:
     lowered = content_type.lower()
     return any(lowered.startswith(prefix) for prefix in _TEXTUAL_CONTENT_TYPES)
@@ -204,14 +236,34 @@ async def fetch_page(url: str, *, max_chars: Any = DEFAULT_MAX_CHARS) -> PageCon
     )
 
     target = str(url or "").strip()
-    parsed = urlsplit(target)
+    try:
+        parsed = urlsplit(target)
+        _ = parsed.port
+    except ValueError as exc:
+        raise WebFetchError(
+            "web_fetch URL 格式非法。",
+            status_code=400,
+            code="invalid_url",
+        ) from exc
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise WebFetchError("web_fetch 只接受 http(s) 网址。")
+        raise WebFetchError(
+            "web_fetch 只接受 http(s) 网址。",
+            status_code=400,
+            code="invalid_url",
+        )
     try:
         validate_public_http_url(target)
     except VideoDeliveryError as exc:
         raise WebFetchError(
-            "web_fetch 拒绝内网/保留地址：只允许公网页面。"
+            "web_fetch 拒绝内网/保留地址：只允许公网页面。",
+            status_code=400,
+            code="forbidden_target",
+        ) from exc
+    except ValueError as exc:
+        raise WebFetchError(
+            "web_fetch URL 格式非法。",
+            status_code=400,
+            code="invalid_url",
         ) from exc
 
     limit = normalize_max_chars(max_chars)
@@ -225,31 +277,53 @@ async def fetch_page(url: str, *, max_chars: Any = DEFAULT_MAX_CHARS) -> PageCon
             ) as response:
                 if response.status >= 400:
                     raise WebFetchError(
-                        f"web_fetch 读取失败：HTTP {response.status}"
+                        f"web_fetch 读取失败：HTTP {response.status}",
+                        status_code=502,
+                        code="upstream_http_error",
                     )
                 content_type = str(response.headers.get("Content-Type") or "")
                 if content_type and not _textual(content_type):
                     raise WebFetchError(
                         "web_fetch 只能读取网页正文，当前地址返回 "
-                        f"{content_type.split(';')[0] or '未知类型'}。"
+                        f"{content_type.split(';')[0] or '未知类型'}。",
+                        status_code=415,
+                        code="unsupported_content_type",
                     )
                 raw = await response.content.read(MAX_PAGE_BYTES + 1)
                 final_url = str(response.url)
     except WebFetchError:
         raise
     except VideoDeliveryError as exc:
-        raise WebFetchError("web_fetch 拒绝内网/保留地址：只允许公网页面。") from exc
-    except (aiohttp.ClientError, TimeoutError) as exc:
-        raise WebFetchError(f"web_fetch 网络错误：{type(exc).__name__}") from exc
+        raise WebFetchError(
+            "web_fetch 拒绝内网/保留地址：只允许公网页面。",
+            status_code=400,
+            code="forbidden_target",
+        ) from exc
+    except ValueError as exc:
+        raise WebFetchError(
+            "web_fetch URL 格式非法。",
+            status_code=400,
+            code="invalid_url",
+        ) from exc
+    except (aiohttp.ClientError, TimeoutError, OSError) as exc:
+        raise WebFetchError(
+            f"web_fetch 网络错误：{type(exc).__name__}",
+            status_code=502,
+            code="upstream_network_error",
+        ) from exc
 
     truncated_bytes = len(raw) > MAX_PAGE_BYTES
-    body = raw[:MAX_PAGE_BYTES].decode(_charset(content_type), errors="replace")
+    body = _decode_bounded(raw, content_type)
     if _textual(content_type) and "html" in content_type.lower():
         title, text = html_to_text(body)
     else:
         title, text = "", _collapse(body)
     if not text:
-        raise WebFetchError("web_fetch 没有抽到可读正文。")
+        raise WebFetchError(
+            "web_fetch 没有抽到可读正文。",
+            status_code=422,
+            code="empty_content",
+        )
     truncated = truncated_bytes or len(text) > limit
     return PageContent(
         url=final_url,

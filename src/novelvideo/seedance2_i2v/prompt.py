@@ -20,6 +20,9 @@ from novelvideo.models import (
 )
 from novelvideo.seedance2_i2v.models import Seedance2I2VMode
 from novelvideo.seedance2_i2v.spoken_dialogue import speaker_display_name
+from novelvideo.skills.cinematic_storyboard_skill import (
+    SEEDANCE2_CINEMATIC_SKILL_DIRECTIVES,
+)
 from novelvideo.utils.source_language import (
     AssetLanguage,
     asset_language_instruction,
@@ -158,10 +161,6 @@ def style_duration_bounds(
     )
     return resolved_min, resolved_max
 
-
-from novelvideo.skills.cinematic_storyboard_skill import (
-    SEEDANCE2_CINEMATIC_SKILL_DIRECTIVES,
-)
 
 Seedance2PromptComposer = Callable[..., Awaitable[str | Seedance2PromptComposerOutput | dict[str, Any]]]
 

@@ -9,6 +9,7 @@ import {
 } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
+import { QueryLoadError } from "@/components/query-load-error";
 import { useMemo } from "react";
 import { toast } from "sonner";
 import {
@@ -861,11 +862,15 @@ export function EpisodesPage() {
     data: episodesRes,
     isLoading: episodesLoading,
     isFetching: episodesFetching,
+    error: episodesError,
+    refetch: refetchEpisodes,
   } = useEpisodes(project);
   const {
     data: pipelineRes,
     isLoading: pipelineLoading,
     isFetching: pipelineFetching,
+    error: pipelineError,
+    refetch: refetchPipeline,
   } = usePipelineStatus(project);
   const { data: charactersRes, isLoading: charactersLoading } =
     useCharacters(project);
@@ -888,6 +893,11 @@ export function EpisodesPage() {
 
   const episodes = episodesRes?.data ?? [];
   const isLoading = episodesLoading || pipelineLoading;
+  const loadError = episodesError || pipelineError;
+  const retryList = () => {
+    if (episodesError) void refetchEpisodes();
+    if (pipelineError) void refetchPipeline();
+  };
   const stats = useMemo(() => deriveEpisodeStats(episodes), [episodes]);
   const totalCharacters = useMemo(
     () => charactersRes?.data?.length ?? 0,
@@ -1066,6 +1076,14 @@ export function EpisodesPage() {
       )}
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {loadError && (
+          <QueryLoadError
+            cached={Boolean(episodesRes || pipelineRes)}
+            fetching={episodesFetching || pipelineFetching}
+            retry={retryList}
+            className="shrink-0 px-6 py-2"
+          />
+        )}
         {selectedEpisode ? (
           <TaskControllerProvider
             project={project}
@@ -1085,7 +1103,7 @@ export function EpisodesPage() {
           </TaskControllerProvider>
         ) : (
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            {!isLoading && (
+            {!isLoading && (episodesRes || pipelineRes) && (
               <div className="shrink-0 border-b border-border/30 bg-background px-3 py-3 lg:px-9">
                 <EpisodeStatsStrip
                   stats={stats}
@@ -1102,7 +1120,7 @@ export function EpisodesPage() {
             <div className="flex-1 overflow-y-auto p-6">
               {isLoading ? (
                 <EpisodeListSkeleton label={t("common.loading")} />
-              ) : displayEpisodes.length === 0 ? (
+              ) : displayEpisodes.length === 0 && (!episodesRes || !pipelineRes) ? null : displayEpisodes.length === 0 ? (
                 <div className="mx-auto mt-16 flex max-w-md flex-col items-center gap-3 text-center">
                   <div className="flex size-16 items-center justify-center rounded-full border border-white/[0.06] bg-white/[0.035]">
                     <Clapperboard className="size-6 text-muted-foreground" />

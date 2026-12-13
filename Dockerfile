@@ -33,7 +33,9 @@ COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
 # 项目全程用 uv 管理(与 host 一致)。Dockerfile 也用 uv,使 uv.lock 锁版本 +
 # [[tool.uv.dependency-metadata]] override(da2 的 torch==2.5.0 冲突、sharp 的 gsplat)
 # 生效——pip 不认这些 override,会在 da2/world 解析冲突时 build 失败。
-RUN pip install --no-cache-dir uv
+# 锁定引导工具 uv 版本，避免上游 CLI 升级导致镜像构建漂移（OPS-14）。
+ARG UV_VERSION="0.13.13"
+RUN pip install --no-cache-dir "uv==${UV_VERSION}"
 
 ENV ST_EDITION=ce \
     ST_CONTROL_PLANE_DSN= \
@@ -67,10 +69,8 @@ RUN set -eu; \
     && apt-get install -y --no-install-recommends ffmpeg bubblewrap \
     && rm -rf /var/lib/apt/lists/*
 
-# deploy/codex/ is copied again, in full, further down as part of the
-# application source (COPY deploy ./deploy); this narrow copy only makes the
-# verifier available here, before WORKDIR /app, for the identity check below.
-COPY deploy/codex/ /tmp/codex-bom/
+# The identity check only needs the verifier from the checkout.
+COPY deploy/codex/verify_runtime.py /tmp/codex-bom/verify_runtime.py
 
 # Fail the build (not the container's preflight an hour later) if the prebuilt
 # runtime has the wrong fork commit, version, architecture or binary hash.
@@ -98,8 +98,12 @@ RUN set -eux; \
     node vendor/openfilm/node_modules/playwright-core/cli.js install --with-deps --only-shell chromium; \
     rm -rf /var/lib/apt/lists/*
 
-COPY vendor/openfilm ./vendor/openfilm
-COPY scripts/openfilm_studio ./scripts/openfilm_studio
+COPY vendor/openfilm/package.json vendor/openfilm/product.json vendor/openfilm/LICENSE vendor/openfilm/SPEC.md vendor/openfilm/README.md vendor/openfilm/THIRD_PARTY_NOTICES.md ./vendor/openfilm/
+COPY vendor/openfilm/src ./vendor/openfilm/src
+COPY vendor/openfilm/studio/server ./vendor/openfilm/studio/server
+COPY vendor/openfilm/studio/client.mjs ./vendor/openfilm/studio/client.mjs
+COPY vendor/openfilm/studio/ui/dist ./vendor/openfilm/studio/ui/dist
+COPY scripts/openfilm_studio/run.mjs scripts/openfilm_studio/smoke.mjs ./scripts/openfilm_studio/
 
 # Fail the build, not the feature: starts Chromium, boots the vendored Studio and checks that
 # the served index loads Dramaclaw's patched chunk.
@@ -110,9 +114,16 @@ COPY pyproject.toml uv.lock README.md ./
 # hatchling 构建 wheel 时需要这份文件在上下文中。
 COPY LICENSES ./LICENSES
 COPY NOTICE ./NOTICE
-COPY src ./src
-COPY .hermes ./.hermes
-COPY deploy ./deploy
+COPY src/novelvideo ./src/novelvideo
+COPY .hermes/plugins/dramaclaw ./.hermes/plugins/dramaclaw
+COPY .hermes/plugins/freezone ./.hermes/plugins/freezone
+COPY .hermes/plugins/websearch ./.hermes/plugins/websearch
+COPY .hermes/skills/dramaclaw ./.hermes/skills/dramaclaw
+COPY .hermes/skills/freezone ./.hermes/skills/freezone
+COPY .hermes/skills/workflows ./.hermes/skills/workflows
+COPY deploy/install_codex_sdk.py deploy/hermes-freezone-requirements.txt deploy/patch_hermes_acp_toolsets.py deploy/verify_hermes_fork.py deploy/verify_freezone_runtime.py ./deploy/
+COPY deploy/codex/dramaclaw-model-catalog.json deploy/codex/dramaclaw-model-catalog-tool-search.json deploy/codex/dramaclaw-model-catalog-chat-compat.json ./deploy/codex/
+COPY deploy/sandbox/linux-${TARGETARCH}/codex-linux-sandbox ./deploy/sandbox/linux-${TARGETARCH}/codex-linux-sandbox
 
 # Hermes Linux sandbox binary: install the vendored codex-linux-sandbox for
 # this image's target arch onto PATH, where sandbox_wrap._wrap_linux looks it
@@ -141,6 +152,7 @@ RUN test -f src/novelvideo/assets/login_bgm.mp3 \
 # 模型权重不烤进镜像:运行时自动下载到可写卷(Apple 研究许可,绝不再分发)。
 # 注:slim base 为 CPU;GPU 加速需 CUDA base + nvidia runtime。
 ARG INSTALL_WORLD=0
+ARG SPLAT_TRANSFORM_VERSION="2.0.3"
 ARG UV_DEFAULT_INDEX=""
 ARG UV_HTTP_TIMEOUT="300"
 ARG UV_HTTP_RETRIES="5"
@@ -165,7 +177,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     export UV_HTTP_TIMEOUT="${UV_HTTP_TIMEOUT}" UV_HTTP_RETRIES="${UV_HTTP_RETRIES}"; \
     if [ "$INSTALL_WORLD" = "1" ]; then \
         apt-get install -y --no-install-recommends nodejs npm; \
-        npm install -g @playcanvas/splat-transform; \
+        npm install -g "@playcanvas/splat-transform@${SPLAT_TRANSFORM_VERSION}"; \
         uv sync --frozen --no-dev --extra world \
           --no-install-package openai-codex-cli-bin \
           --no-install-package openai-codex; \
@@ -196,11 +208,14 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # the supported path that a pinned commit can actually use.
 #
 # HERMES_REF is a branch by default and resolves to whatever it points at when
-# the image is built. Pass a commit sha to make a build reproducible.
+# the image is built. Pass a commit SHA via HERMES_REF or enforce an exact
+# resolved commit with HERMES_EXPECTED_SHA to make a build reproducible (OPS-14).
 ARG HERMES_REPO="https://github.com/dramaclaw/hermes-agent.git"
 ARG HERMES_REF="brainclaw/evidence-plane"
+ARG HERMES_EXPECTED_SHA=""
 RUN --mount=type=cache,target=/root/.cache/uv \
     set -eux; \
+    test -n "$HERMES_REF"; \
     apt-get update; \
     apt-get install -y --no-install-recommends git; \
     rm -rf /var/lib/apt/lists/*; \
@@ -216,7 +231,18 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     git clone --depth 1 --branch "$HERMES_REF" "$HERMES_REPO" /opt/hermes-agent \
       || { git clone "$HERMES_REPO" /opt/hermes-agent; git -C /opt/hermes-agent checkout "$HERMES_REF"; }; \
     HERMES_SHA="$(git -C /opt/hermes-agent rev-parse HEAD)"; \
+    if [ -n "$HERMES_EXPECTED_SHA" ]; then \
+        case "$HERMES_EXPECTED_SHA" in \
+            *[!0-9a-fA-F]*) echo "Invalid HERMES_EXPECTED_SHA: $HERMES_EXPECTED_SHA" >&2; exit 1 ;; \
+        esac; \
+        expected_lc="$(printf '%s' "$HERMES_EXPECTED_SHA" | tr '[:upper:]' '[:lower:]')"; \
+        case "$HERMES_SHA" in \
+            "$expected_lc"*) ;; \
+            *) echo "Hermes commit mismatch: expected prefix '$expected_lc', got '$HERMES_SHA'" >&2; exit 1 ;; \
+        esac; \
+    fi; \
     echo "$HERMES_SHA" > /opt/hermes-agent.sha; \
+    echo "$HERMES_REF" > /opt/hermes-agent.ref; \
     rm -rf /opt/hermes-agent/.git; \
     uv pip install --system -e "/opt/hermes-agent[acp]"; \
     uv pip install --system -r deploy/hermes-freezone-requirements.txt; \
@@ -229,6 +255,14 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 ENV PATH="/app/.venv/bin:/usr/local/bin:$PATH"
 
 EXPOSE 8780
+# Graceful shutdown aligns with the API's SSE/uvicorn drain budget
+# (SSE_SHUTDOWN_GRACE_SEC=15s, NOVELVIDEO_API_GRACEFUL_SHUTDOWN_TIMEOUT=20s);
+# Compose sets stop_grace_period=35s so SIGKILL does not interrupt active drains.
+STOPSIGNAL SIGTERM
+# Readiness probe verifies the HTTP API is serving /api/v1/config. Hermes Linux
+# sandbox usability depends on host user namespaces and explicit
+# SUPERTALE_LINUX_SANDBOX=1 opt-in, so sandbox capability is probed per worker
+# at runtime rather than gating unrelated HTTP health checks.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD python -c "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8780/api/v1/config', timeout=2).status == 200 else 1)"
 
 CMD ["novelvideo", "api", "--host", "0.0.0.0", "--port", "8780"]

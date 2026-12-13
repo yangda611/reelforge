@@ -430,10 +430,12 @@ def _verify_audio(
     ):
         raise VoiceDesignError("provider_bad_audio")
     max_pcm_bytes = 15 * 16000 * 2
+    from novelvideo.utils.ffmpeg import media_tool_command
+
     with tempfile.TemporaryFile() as decoded:
         subprocess.run(
             [
-                "ffmpeg",
+                media_tool_command("ffmpeg"),
                 "-v",
                 "error",
                 "-xerror",
@@ -487,9 +489,11 @@ def _prepare_preview(
         ):
             return data, duration
         normalized = Path(directory) / "normalized.mp3"
+        from novelvideo.utils.ffmpeg import media_tool_command
+
         subprocess.run(
             [
-                "ffmpeg", "-v", "error", "-xerror", "-nostdin",
+                media_tool_command("ffmpeg"), "-v", "error", "-xerror", "-nostdin",
                 "-protocol_whitelist", "file,pipe", "-i", str(source),
                 "-map", "0:a:0", "-map_metadata", "-1",
                 "-c:a", "libmp3lame", "-ar", "16000", "-ac", "1",

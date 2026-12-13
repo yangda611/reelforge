@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
@@ -77,6 +78,18 @@ logger = logging.getLogger(__name__)
 # 里每个用例一个 loop。
 _PATH_REPAIR_LOCKS: Dict[tuple[str, str], tuple[Any, asyncio.Lock]] = {}
 _PATH_REPAIR_DONE: set[tuple[str, str]] = set()
+
+
+_CHARACTER_PATCH_FIELDS = {
+    "role", "is_main", "gender", "age_group", "body_type", "fish_voice_id",
+    "description", "face_prompt", "appearance_details",
+}
+
+
+class CharacterVersionConflict(ValueError):
+    def __init__(self, current_version: str):
+        self.current_version = current_version
+        super().__init__("Character version conflict")
 
 
 def reset_path_repair_state() -> None:
@@ -1001,42 +1014,69 @@ class SQLiteStore:
             console.print(f"[yellow]删除旧角色失败: {e}[/yellow]")
             return 0
 
-    async def rename_character(self, old_name: str, new_name: str) -> None:
-        # 必须用角色口径：下面是 `char.name = new_name` 直接赋值，绕过了模型校验器，
-        # 窄口径放过的 `王:小明` 会原样写进主键，而每次读出来都被改写成 `王_小明`——
-        # 又是一行删不掉的记录。
-        new_name = path_safe_asset_name(new_name, kind="character")
+    async def patch_character_fields(
+        self, old_name: str, updates: dict, *, new_name: str | None = None, base_version: str | None = None,
+    ) -> tuple[str, str]:
+        """Write selected columns and any rename cascade in one transaction."""
         char = self.get_character(old_name)
-        if not char:
-            raise ValueError(f"角色 {old_name} 不存在")
-        if old_name == new_name:
-            return
-        if self.get_character(new_name):
-            raise ValueError(f"角色 {new_name} 已存在")
-        db = await self._ensure_db()
-        await db.execute("DELETE FROM characters WHERE name = ?", (old_name,))
-        identities = char.identities
-        for identity in identities:
-            identity.character_name = new_name
-            identity.identity_id = f"{new_name}_{identity.identity_name}"
-        char.identities = identities
-        char.name = new_name
-        await self.add_character(char)
-        self._characters.pop(old_name, None)
-        self._characters[new_name] = char
-        new_alias_index = {}
-        for key, value in self._alias_index.items():
-            new_alias_index[key] = new_name if value == old_name else value
-        self._alias_index.clear()
-        self._alias_index.update(new_alias_index)
-        await self._cascade_character_rename(old_name, new_name)
+        if char is not None:
+            old_name = char.name
+        target = path_safe_asset_name(new_name, kind="character") if new_name else old_name
+        fields = {key: value for key, value in updates.items() if key in _CHARACTER_PATCH_FIELDS}
+        if "aliases" in updates:
+            fields["aliases_json"] = json.dumps(updates["aliases"], ensure_ascii=False)
+        renaming = target != old_name
         old_dir = Path(self.project_dir) / "assets" / "characters" / old_name
-        new_dir = Path(self.project_dir) / "assets" / "characters" / new_name
-        if old_dir.exists() and not new_dir.exists():
-            old_dir.replace(new_dir)
-        # 级联走的是裸 SQL，内存里的 episodes / beats 还是旧引用，重载一次对齐。
+        new_dir = old_dir.with_name(target)
+        moved = False
+        db = await self._ensure_db()
+        await db.execute("BEGIN IMMEDIATE")
+        try:
+            async with db.execute(
+                "SELECT updated_at, identities_json FROM characters WHERE name = ?", (old_name,),
+            ) as cursor:
+                row = await cursor.fetchone()
+            if row is None:
+                raise ValueError(f"Character '{old_name}' not found")
+            version = row["updated_at"] or ""
+            if base_version is not None and base_version != version:
+                raise CharacterVersionConflict(version)
+            if renaming:
+                async with db.execute("SELECT 1 FROM characters WHERE name = ?", (target,)) as cursor:
+                    if await cursor.fetchone():
+                        raise ValueError(f"Character '{target}' already exists")
+                identities = json.loads(row["identities_json"] or "[]")
+                for identity in identities:
+                    if isinstance(identity, dict):
+                        identity["character_name"] = target
+                        identity["identity_id"] = f"{target}_{identity.get('identity_name', '')}"
+                fields.update(name=target, identities_json=json.dumps(identities, ensure_ascii=False))
+            if fields:
+                version = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+                fields["updated_at"] = version
+                assignments = ", ".join(f"{key} = ?" for key in fields)
+                await db.execute(f"UPDATE characters SET {assignments} WHERE name = ?", (*fields.values(), old_name))
+                if fields.get("is_main"):
+                    await db.execute(
+                        "UPDATE characters SET is_main = 0, updated_at = ? WHERE name <> ? AND is_main = 1",
+                        (version, target),
+                    )
+                if renaming:
+                    await self._cascade_character_rename(old_name, target, commit=False)
+                    if old_dir.exists() and not new_dir.exists():
+                        old_dir.replace(new_dir)
+                        moved = True
+            await db.commit()
+        except BaseException:
+            await db.rollback()
+            if moved:
+                new_dir.replace(old_dir)
+            raise
         await self.load_graph_state()
-        console.print(f"[green]已重命名角色: {old_name} → {new_name}[/green]")
+        return target, version
+
+    async def rename_character(self, old_name: str, new_name: str) -> None:
+        await self.patch_character_fields(old_name, {}, new_name=new_name)
 
     async def merge_character(self, source_name: str, target_name: str) -> None:
         """将重复角色 ``source_name`` 并入 ``target_name``，原名与别名转为后者别名。"""
@@ -1123,7 +1163,7 @@ class SQLiteStore:
             self._alias_index.pop(key, None)
         console.print(f"[green]已删除角色: {name}[/green]")
 
-    async def _cascade_character_rename(self, old_name: str, new_name: str) -> None:
+    async def _cascade_character_rename(self, old_name: str, new_name: str, *, commit: bool = True) -> None:
         """角色改名后，把散在库里各处的角色名 / identity_id 引用一起改掉。
 
         ``identity_id`` 是 ``<角色名>_<身份名>`` 拼出来的，改名等于让所有落库的
@@ -1243,7 +1283,8 @@ class SQLiteStore:
 
         await self._cascade_voice_record_speaker(db, old_name, new_name)
 
-        await db.commit()
+        if commit:
+            await db.commit()
 
     async def _cascade_voice_record_speaker(
         self, db: Any, old_name: str, new_name: str
@@ -1403,7 +1444,7 @@ class SQLiteStore:
                 )
                 # identity_id 把角色名嵌在里面，散在 episodes / beats 里的引用要一起改。
                 # 和上面的改名同一个事务（下面统一 commit），不能只改一半。
-                await self._cascade_character_rename(old_name, new_name)
+                await self._cascade_character_rename(old_name, new_name, commit=False)
             else:
                 await db.execute(
                     f"UPDATE {table} SET name = ?, aliases_json = ?, "

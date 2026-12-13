@@ -53,6 +53,9 @@ class LocalizableMessage:
         # working and keeps showing the Chinese fallback.
         return self.text
 
+    def __contains__(self, item: object) -> bool:
+        return isinstance(item, str) and item in self.text
+
 
 MessageLike = Union[str, LocalizableMessage, None]
 

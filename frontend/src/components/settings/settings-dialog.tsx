@@ -671,19 +671,13 @@ function ModelConfigSection({ open }: { open: boolean }) {
                 </span>
               </div>
               <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                {t("settings.modelConfig.custom.directModeDescription", {
-                  defaultValue:
-                    "每个供应商渠道直接连接对应中转站或官方接口；同供应商可添加多个渠道（如不同分组的 API Key）并分别绑定到文本、生图、视频与音频模型。",
-                })}
+                {t("settings.modelConfig.custom.directModeDescription")}
               </p>
               {config?.llmEffective &&
               customLlmMode === "advanced" &&
               !config.llmEffective.configured ? (
                 <p className="mt-2 rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-200">
-                  {t("settings.modelConfig.custom.directLlmUnconfigured", {
-                    defaultValue:
-                      "尚未配置业务文本 / 推理模型：请在下方「业务模型映射」选择对应渠道并填写上游模型名（或上方先保存「通用 / Agent 模型」）后再点击保存。",
-                  })}
+                  {t("settings.modelConfig.custom.directLlmUnconfigured")}
                 </p>
               ) : null}
               {config?.llmEffective &&
@@ -694,8 +688,6 @@ function ModelConfigSection({ open }: { open: boolean }) {
                 <p className="mt-2 text-[11px] leading-relaxed text-emerald-300/90">
                   {t("settings.modelConfig.custom.directLlmAgentFallbackHint", {
                     model: config.llmEffective.model,
-                    defaultValue:
-                      "当前未单独设置「业务模型映射」，文本与推理任务将自动使用已配置的 Agent / 通用模型（{{model}}）。",
                   })}
                 </p>
               ) : null}

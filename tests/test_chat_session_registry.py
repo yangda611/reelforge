@@ -13,6 +13,7 @@ from novelvideo.chat.session_registry import (
     _chat_run_lock_key,
     _chat_run_lock_project_for_turn,
     acquire_chat_run_lock,
+    chat_run_lock_path,
     clear_active_codex_turn_if_thread,
     codex_scope_key,
     get_codex_thread_id,
@@ -80,6 +81,23 @@ def test_lock_file_rejects_foreign_heartbeat_and_release(tmp_path: Path) -> None
     assert path.exists()
     release_chat_run_lock(path, lock_id)
     assert not path.exists()
+
+
+def test_lock_file_heartbeat_succeeds_in_deep_directory(tmp_path: Path) -> None:
+    deep_dir = tmp_path
+    while len(str(deep_dir)) < 210:
+        deep_dir = deep_dir / ("nested_dir_" + "x" * 24)
+    from novelvideo.utils.windows_paths import extended_windows_path
+
+    extended_windows_path(deep_dir).mkdir(parents=True, exist_ok=True)
+    path = chat_run_lock_path(deep_dir, "freezone:proj:canvas:deep:agent:main")
+    assert len(str(path)) > 260
+
+    lock_id = acquire_chat_run_lock(path, owner_is_active=lambda *_: True)
+    assert extended_windows_path(path).exists()
+    assert heartbeat_chat_run_lock(path, lock_id) is True
+    release_chat_run_lock(path, lock_id)
+    assert not extended_windows_path(path).exists()
 
 
 def test_codex_scope_key_separates_project_canvas_and_protocol() -> None:

@@ -50,8 +50,6 @@ describe("login header popover backdrop contract", () => {
     expect(rule("businessWechatPanel")).not.toContain("opacity: 0");
     expect(moreInfoMenu).toContain("will-change: opacity, transform");
     expect(moreInfoMenu).toContain("opacity: 0");
-    expect(heroSource).toContain("aria-hidden={!businessOpen}");
-    expect(heroSource).toContain("inert={!businessOpen}");
     expect(moreInfoSource).toContain("aria-hidden={!menuOpen}");
     expect(moreInfoSource).toContain("inert={!menuOpen}");
   });
@@ -65,11 +63,9 @@ describe("login header popover backdrop contract", () => {
     expect(moreInfoSource).not.toContain("SHOW_DEVELOPMENT_PREVIEW");
   });
 
-  it("uses the same compact business-contact treatment across login headers", () => {
-    expect(heroSource).toContain("<MessageSquareQuote aria-hidden=\"true\" />");
-    expect(stageSource).toContain("<MessageSquareQuote aria-hidden=\"true\" />");
-    expect(heroSource).toContain('t("auth.businessWechat.shortLabel")');
-    expect(stageSource).toContain('t("auth.businessWechat.shortLabel")');
+  it("does not leak legacy business-contact icon treatments into login headers", () => {
+    expect(heroSource).toContain("<MoreInfoMenu />");
+    expect(stageSource).toContain("<Brand />");
     expect(heroSource).not.toContain("MessageCircle");
     expect(stageSource).not.toContain("MessageCircle");
   });

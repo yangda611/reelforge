@@ -479,7 +479,7 @@ export function describePayloadViolation(v: PayloadLimitViolation, t: TFn): stri
 }
 
 export interface SaveErrorBody {
-  detail?: { code?: unknown; refs?: unknown };
+  detail?: { code?: unknown; refs?: unknown; current_revision?: unknown } | string;
 }
 
 export type SaveResponseOutcome =
@@ -515,7 +515,8 @@ export function classifySaveError(
   fallbackMessage: string,
   t: TFn,
 ): SaveResponseOutcome {
-  const code = typeof body?.detail?.code === "string" ? body.detail.code : null;
+  const detail = typeof body?.detail === "object" ? body.detail : null;
+  const code = typeof detail?.code === "string" ? detail.code : null;
 
   if (status === 409) {
     // Three backend conditions land on 409, but only two are distinguishable

@@ -540,7 +540,9 @@ async def test_build_scenes_structured_passes_the_projects_own_cache(
 
     seen: dict = {}
 
-    async def fake_extract(novel_text, on_progress=None, on_log=None, cache=None):
+    async def fake_extract(
+        novel_text, on_progress=None, on_log=None, cache=None, state_dir=None
+    ):
         seen["cache"] = cache
         return [
             NovelScene(

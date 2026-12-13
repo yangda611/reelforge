@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import io
 import logging
 from pathlib import Path
 from typing import Any
@@ -93,15 +92,20 @@ def _single_video_billing_metadata(
 
 
 async def _read_uploaded_rgb_image(file: UploadFile):
-    content = await file.read()
-    if not content:
-        raise ValueError("empty file")
-    try:
+    def decode():
         from PIL import Image
 
-        return Image.open(io.BytesIO(content)).convert("RGB")
-    except Exception as exc:
-        raise ValueError(f"invalid image file: {exc}") from exc
+        file.file.seek(0)
+        if not file.file.read(1):
+            raise ValueError("empty file")
+        file.file.seek(0)
+        try:
+            with Image.open(file.file) as source:
+                return source.convert("RGB")
+        except Exception as exc:
+            raise ValueError(f"invalid image file: {exc}") from exc
+
+    return await run_asset_upload_operation(decode)
 
 
 async def _runtime_prop_menu_with_global_props(
@@ -1494,9 +1498,12 @@ async def compose_video(
     project: str,
     episode_num: int,
     body: VideoComposeRequest,
+    contract: int | None = None,
     user: dict = Depends(get_api_user),
 ):
     """合成成片。"""
+    from novelvideo.utils.path_resolver import PathResolver
+
     resolved = await _resolve_generation_project(project, user, required_role="editor")
     ctx = resolved.ctx
     username = resolved.username
@@ -1514,6 +1521,32 @@ async def compose_video(
     if not beats:
         return {"ok": False, "error": f"No beats found for episode {episode_num}"}
 
+    resolution = str(getattr(body, "resolution", "720x1280") or "720x1280")
+    is_v2 = contract == 2
+    if is_v2:
+        paths = PathResolver(output_dir, episode_num)
+        missing_beat_numbers = [
+            int(beat.get("beat_number") or index + 1)
+            for index, beat in enumerate(beats)
+            if not paths.video(int(beat.get("beat_number") or index + 1)).is_file()
+        ]
+        if missing_beat_numbers:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "compose_missing_clips",
+                    "missing_beat_numbers": missing_beat_numbers,
+                    "message": (
+                        f"第 {episode_num} 集缺少 {len(missing_beat_numbers)} 个分镜视频，"
+                        "请补齐后再合成完整成片"
+                    ),
+                },
+            )
+
+    effective_options = {
+        "add_subtitles": bool(body.add_subtitles),
+        "resolution": resolution,
+    }
     config = {
         "beats": beats,
         "add_subtitles": body.add_subtitles,
@@ -1521,20 +1554,23 @@ async def compose_video(
     }
 
     if ctx is not None:
+        payload: dict[str, Any] = {
+            **config,
+            "episode": episode_num,
+            "output_dir": output_dir,
+            "resolution": resolution,
+        }
+        if is_v2:
+            payload["require_all_clips"] = True
         queued = await get_task_backend().enqueue_project_task(
             ctx,
             product_surface="mainline",
             task_type="compose_episode",
             queue_kind="ffmpeg",
             episode=episode_num,
-            payload={
-                **config,
-                "episode": episode_num,
-                "output_dir": output_dir,
-                "resolution": getattr(body, "resolution", "720x1280"),
-            },
+            payload=payload,
         )
-        return {
+        response = {
             "ok": True,
             "task_type": "compose_episode",
             "task_id": queued.task_state.task_id,
@@ -1543,6 +1579,9 @@ async def compose_video(
             "queue": queued.queue,
             "message": f"第 {episode_num} 集成片合成已进入队列",
         }
+        if is_v2:
+            response["effective_options"] = effective_options
+        return response
 
     return {"ok": False, "error": "成片合成需要 project context"}
 
@@ -3298,11 +3337,53 @@ async def enqueue_single_beat_video_for_context(
     return {"ok": False, "error": "单条视频生成需要 project context"}
 
 
+def _batch_video_limit_code(exc: Exception) -> str:
+    from novelvideo.task_backend.limits import (
+        ChannelTaskLimitExceeded,
+        GlobalLaneQueueLimitExceeded,
+        ProjectTaskLimitExceeded,
+        ProjectUserTaskLimitExceeded,
+        UserTaskLimitExceeded,
+    )
+
+    if isinstance(exc, ProjectTaskLimitExceeded):
+        return "project_task_limit_exceeded"
+    if isinstance(exc, ProjectUserTaskLimitExceeded):
+        return "project_user_task_limit_exceeded"
+    if isinstance(exc, GlobalLaneQueueLimitExceeded):
+        return "global_lane_queue_limit_exceeded"
+    if isinstance(exc, ChannelTaskLimitExceeded):
+        return "channel_task_limit_exceeded"
+    if isinstance(exc, UserTaskLimitExceeded):
+        return "user_task_limit_exceeded"
+    return "task_queue_limit_exceeded"
+
+
+def _classify_batch_video_error_code(res: dict[str, Any]) -> str:
+    explicit = str(res.get("error_code") or "").strip()
+    if explicit:
+        return explicit
+    message = str(res.get("error") or "")
+    lowered = message.lower()
+    if "not found" in lowered and "beat" in lowered:
+        return "beat_not_found"
+    if "提示词" in message or "prompt" in lowered:
+        return "video_prompt_missing"
+    if "首帧" in message:
+        return "first_frame_missing"
+    if "参考素材" in message:
+        return "reference_assets_missing"
+    if "模型上限" in message or "时长" in message:
+        return "video_duration_exceeded"
+    return "video_precheck_failed"
+
+
 @router.post("/projects/{project}/episodes/{episode_num}/videos/batch-generate")
 async def batch_generate_episode_videos(
     project: str,
     episode_num: int,
     body: BatchEpisodeVideoRequest | None = None,
+    contract: int | None = None,
     user: dict = Depends(get_api_user),
 ):
     """批量并发生成本集缺失或选中的分镜视频。"""
@@ -3314,9 +3395,24 @@ async def batch_generate_episode_videos(
         ProjectUserTaskLimitExceeded,
         UserTaskLimitExceeded,
     )
+    from novelvideo.task_state import ACTIVE_PROJECT_TASK_STATUSES, get_task_manager
     from novelvideo.utils.path_resolver import PathResolver
 
     body = body or BatchEpisodeVideoRequest()
+    is_v2 = contract == 2
+    if is_v2 and body.beat_numbers is not None:
+        if len(body.beat_numbers) == 0 or any(
+            isinstance(n, bool) or int(n) <= 0 for n in body.beat_numbers
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "batch_invalid_beat_selection",
+                    "message": "请选择至少一个有效的分镜编号（正整数）",
+                    "beat_numbers": list(body.beat_numbers),
+                },
+            )
+
     resolved = await _resolve_generation_project(project, user, required_role="editor")
     ctx = resolved.ctx
     if ctx is None:
@@ -3342,21 +3438,85 @@ async def batch_generate_episode_videos(
             or "newapi_seedance-1.0-pro-fast"
         )
         paths = PathResolver(resolved.output_dir, episode_num)
-        requested_set = {
-            int(n) for n in (body.beat_numbers or []) if int(n) > 0
+        beat_by_num = {
+            int(beat.get("beat_number") or 0): beat
+            for beat in beats
+            if int(beat.get("beat_number") or 0) > 0
         }
+
         target_beats: list[int] = []
         skipped_beats: list[int] = []
-        for beat in beats:
-            beat_num = int(beat.get("beat_number") or 0)
-            if beat_num <= 0:
-                continue
-            if requested_set and beat_num not in requested_set:
-                continue
-            if body.only_missing and paths.video(beat_num).exists():
-                skipped_beats.append(beat_num)
-                continue
-            target_beats.append(beat_num)
+        errors: list[dict[str, Any]] = []
+        results_by_beat: dict[int, dict[str, Any]] = {}
+        ordered_beats: list[int] = []
+
+        if is_v2:
+            if body.beat_numbers is not None:
+                ordered_beats = list(dict.fromkeys(int(n) for n in body.beat_numbers))
+            else:
+                ordered_beats = list(beat_by_num.keys())
+            manager = get_task_manager()
+            for beat_num in ordered_beats:
+                if beat_num not in beat_by_num:
+                    err_msg = f"Beat {beat_num} not found"
+                    errors.append(
+                        {
+                            "beat_number": beat_num,
+                            "code": "beat_not_found",
+                            "error": err_msg,
+                        }
+                    )
+                    results_by_beat[beat_num] = {
+                        "beat_number": beat_num,
+                        "status": "failed",
+                        "code": "beat_not_found",
+                        "error": err_msg,
+                    }
+                    continue
+                if body.only_missing and paths.video(beat_num).exists():
+                    skipped_beats.append(beat_num)
+                    results_by_beat[beat_num] = {
+                        "beat_number": beat_num,
+                        "status": "skipped",
+                        "code": "video_already_exists",
+                    }
+                    continue
+                existing_task = manager.get_task_for_project(
+                    ctx, "single_video", episode_num, beat_num=beat_num
+                )
+                if (
+                    existing_task is not None
+                    and existing_task.status in ACTIVE_PROJECT_TASK_STATUSES
+                ):
+                    skipped_beats.append(beat_num)
+                    results_by_beat[beat_num] = {
+                        "beat_number": beat_num,
+                        "status": "skipped",
+                        "code": "video_task_already_active",
+                        "task_id": existing_task.task_id,
+                        "task_key": project_task_state_key(
+                            "single_video",
+                            ctx.project_id,
+                            episode_num,
+                            beat_num=beat_num,
+                        ),
+                    }
+                    continue
+                target_beats.append(beat_num)
+        else:
+            requested_set = {
+                int(n) for n in (body.beat_numbers or []) if int(n) > 0
+            }
+            for beat in beats:
+                beat_num = int(beat.get("beat_number") or 0)
+                if beat_num <= 0:
+                    continue
+                if requested_set and beat_num not in requested_set:
+                    continue
+                if body.only_missing and paths.video(beat_num).exists():
+                    skipped_beats.append(beat_num)
+                    continue
+                target_beats.append(beat_num)
 
         from novelvideo.i18n_message import lmsg, message_text
 
@@ -3365,18 +3525,25 @@ async def batch_generate_episode_videos(
                 "episode.workbench.batch.allVideosReady",
                 "所有目标分镜均已有视频，无需重新生成",
             )
-            return {
-                "ok": True,
-                "data": {
-                    "episode": episode_num,
-                    "enqueued": [],
-                    "skipped_beats": skipped_beats,
-                    "deferred_beats": [],
-                    "errors": [],
-                },
+            data: dict[str, Any] = {
+                "episode": episode_num,
+                "enqueued": [],
+                "skipped_beats": skipped_beats,
+                "deferred_beats": [],
+                "errors": errors,
+            }
+            if is_v2:
+                data["results"] = [results_by_beat[n] for n in ordered_beats]
+            ok = not errors
+            response: dict[str, Any] = {
+                "ok": ok,
+                "data": data,
                 "message": message_text(empty_msg),
                 "message_code": empty_msg.code,
             }
+            if not ok and errors:
+                response["error"] = errors[0]["error"]
+            return response
 
         episode_obj = _episode_from_store_or_none(store, episode_num)
         shared_prop_menu = await _runtime_prop_menu_with_global_props(
@@ -3408,11 +3575,20 @@ async def batch_generate_episode_videos(
 
         enqueued: list[dict[str, Any]] = []
         deferred_beats: list[int] = []
-        errors: list[dict[str, Any]] = []
         limit_hit = False
+        limit_code = "task_queue_limit_exceeded"
+        limit_error = ""
         for beat_num in target_beats:
             if limit_hit:
                 deferred_beats.append(beat_num)
+                if is_v2:
+                    results_by_beat[beat_num] = {
+                        "beat_number": beat_num,
+                        "status": "deferred",
+                        "code": limit_code,
+                        "retryable": True,
+                        "error": limit_error,
+                    }
                 continue
             try:
                 res = await enqueue_single_beat_video_for_context(
@@ -3436,24 +3612,61 @@ async def batch_generate_episode_videos(
                 GlobalLaneQueueLimitExceeded,
                 ChannelTaskLimitExceeded,
                 UserTaskLimitExceeded,
-            ):
+            ) as exc:
                 limit_hit = True
+                limit_code = _batch_video_limit_code(exc)
+                limit_error = str(exc)
                 deferred_beats.append(beat_num)
+                if is_v2:
+                    results_by_beat[beat_num] = {
+                        "beat_number": beat_num,
+                        "status": "deferred",
+                        "code": limit_code,
+                        "retryable": True,
+                        "error": limit_error,
+                    }
                 continue
             if res.get("ok"):
-                enqueued.append(
-                    {
-                        "beat_number": beat_num,
-                        "task_id": res.get("task_id"),
-                        "task_key": res.get("task_key"),
+                enqueued_item = {
+                    "beat_number": beat_num,
+                    "task_id": res.get("task_id"),
+                    "task_key": res.get("task_key"),
+                }
+                enqueued.append(enqueued_item)
+                if is_v2:
+                    results_by_beat[beat_num] = {
+                        **enqueued_item,
+                        "status": "enqueued",
                     }
-                )
             else:
-                errors.append(
-                    {
+                err_msg = str(res.get("error") or "视频入队失败")
+                err_item: dict[str, Any] = {
+                    "beat_number": beat_num,
+                    "error": err_msg,
+                }
+                if is_v2:
+                    err_code = _classify_batch_video_error_code(res)
+                    err_item["code"] = err_code
+                    results_by_beat[beat_num] = {
                         "beat_number": beat_num,
-                        "error": str(res.get("error") or "视频入队失败"),
+                        "status": "failed",
+                        "code": err_code,
+                        "error": err_msg,
                     }
+                errors.append(err_item)
+
+        if is_v2:
+            ordered_results = [results_by_beat[n] for n in ordered_beats]
+            if deferred_beats and not enqueued and not skipped_beats and not errors:
+                raise HTTPException(
+                    status_code=429,
+                    detail={
+                        "code": "batch_video_capacity_limited",
+                        "message": f"第 {episode_num} 集所有目标分镜均因队列容量已满暂缓",
+                        "episode": episode_num,
+                        "deferred_beats": deferred_beats,
+                        "results": ordered_results,
+                    },
                 )
 
         ok = bool(enqueued) or not errors
@@ -3470,15 +3683,18 @@ async def batch_generate_episode_videos(
             deferred=len(deferred_beats),
             errors=len(errors),
         )
+        data = {
+            "episode": episode_num,
+            "enqueued": enqueued,
+            "skipped_beats": skipped_beats,
+            "deferred_beats": deferred_beats,
+            "errors": errors,
+        }
+        if is_v2:
+            data["results"] = ordered_results
         return {
             "ok": ok,
-            "data": {
-                "episode": episode_num,
-                "enqueued": enqueued,
-                "skipped_beats": skipped_beats,
-                "deferred_beats": deferred_beats,
-                "errors": errors,
-            },
+            "data": data,
             "error": errors[0]["error"] if not ok and errors else None,
             "message": message_text(batch_msg),
             "message_code": batch_msg.code,

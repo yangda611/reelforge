@@ -18,17 +18,7 @@
  * 任何一步失败都返回原文件——转码是尽力而为的兼容性优化，不能挡住上传。
  */
 
-import {
-  ALL_FORMATS,
-  BlobSource,
-  BufferTarget,
-  canEncodeVideo,
-  Conversion,
-  Input,
-  Mp4OutputFormat,
-  Output,
-  QUALITY_HIGH,
-} from "mediabunny";
+import type { BufferTarget as MediabunnyBufferTarget } from "mediabunny";
 
 export interface EnsureWebSafeVideoResult {
   file: File;
@@ -51,6 +41,16 @@ async function transcodeWithWebCodecs(
   file: File,
   onProgress?: (progress: number) => void,
 ): Promise<File> {
+  const {
+    ALL_FORMATS,
+    BlobSource,
+    BufferTarget,
+    Conversion,
+    Input,
+    Mp4OutputFormat,
+    Output,
+    QUALITY_HIGH,
+  } = await import("mediabunny");
   const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
   try {
     const audioTrack = await input.getPrimaryAudioTrack();
@@ -80,7 +80,7 @@ async function transcodeWithWebCodecs(
     }
     conversion.onProgress = (progress) => onProgress?.(progress);
     await conversion.execute();
-    const buffer = (output.target as BufferTarget).buffer;
+    const buffer = (output.target as MediabunnyBufferTarget).buffer;
     if (!buffer || buffer.byteLength === 0) {
       throw new Error("conversion produced empty output");
     }
@@ -133,6 +133,7 @@ export async function ensureWebSafeVideo(
   let width = 0;
   let height = 0;
   let probeFailed = false;
+  const { ALL_FORMATS, BlobSource, canEncodeVideo, Input } = await import("mediabunny");
   const probe = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
   try {
     const track = await probe.getPrimaryVideoTrack();

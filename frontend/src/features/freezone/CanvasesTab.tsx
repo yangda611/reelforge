@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Check, ChevronDown, CornerUpLeft, Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, CornerUpLeft, Download, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -36,6 +36,7 @@ interface CanvasesTabProps {
    * when the current canvas is a preset/mainline canvas (`hasPresetLabel`).
    */
   onRestoreMainlineDefault?: () => Promise<void> | void;
+  onExportLegacyBackup?: () => Promise<void>;
   hasPresetLabel: boolean;
   reloadToken?: number;
   /**
@@ -49,6 +50,7 @@ export function CanvasesTab({
   project,
   currentCanvasId,
   onRestoreMainlineDefault,
+  onExportLegacyBackup,
   hasPresetLabel,
   reloadToken,
   collapsed = false,
@@ -304,6 +306,7 @@ export function CanvasesTab({
             onSwitch={switchTo}
             onCreate={handleRequestCreateForm}
             onRestoreMainline={() => void handleRestoreMainline()}
+            onExportLegacyBackup={onExportLegacyBackup}
             onDelete={handleDeleteCanvas}
           />
         }
@@ -335,6 +338,7 @@ function CanvasSelect({
   onSwitch,
   onCreate,
   onRestoreMainline,
+  onExportLegacyBackup,
   onDelete,
 }: {
   items: CanvasDisplaySummary[];
@@ -347,6 +351,7 @@ function CanvasSelect({
   onSwitch: (id: string) => void;
   onCreate: () => void;
   onRestoreMainline: () => void;
+  onExportLegacyBackup?: () => Promise<void>;
   onDelete: (item: CanvasDisplaySummary) => Promise<void> | void;
 }) {
   const { t } = useTranslation();
@@ -464,6 +469,12 @@ function CanvasSelect({
             <Plus className="h-3.5 w-3.5" />
             <span>{t("freezone.canvases.createTitle")}</span>
           </DropdownMenuItem>
+          {onExportLegacyBackup && (
+            <DropdownMenuItem className={CANVAS_MENU_ITEM_CLASS} onClick={() => void onExportLegacyBackup()}>
+              <Download className="h-3.5 w-3.5" />
+              <span>{t("freezone.shell.conflict.exportLegacy")}</span>
+            </DropdownMenuItem>
+          )}
           {showSourceShortcut && (
             <DropdownMenuItem
               className={CANVAS_MENU_ITEM_CLASS}

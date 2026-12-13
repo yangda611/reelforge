@@ -22,7 +22,6 @@ import { AppUpdateRequired } from "@/components/app-update-required";
 import { AppUpdateAvailable } from "@/components/app-update-available";
 import { config as zodConfig } from "zod/v4/core";
 import "@fontsource-variable/inter";
-import "dramaclaw-spec-render/style.css";
 import "./i18n";
 import "./index.css";
 

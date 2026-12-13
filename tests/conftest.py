@@ -6,6 +6,17 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def reset_chat_turn_status_registry():
+    from novelvideo.chat import turn_status
+
+    turn_status.clear()
+    try:
+        yield
+    finally:
+        turn_status.clear()
+
+
+@pytest.fixture(autouse=True)
 def restore_ports_registry_globals():
     from novelvideo.ports import registry
     from novelvideo.ports.product_surface_access import LocalProductSurfaceAccess

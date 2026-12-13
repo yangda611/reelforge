@@ -15,6 +15,12 @@ map $http_upgrade $connection_upgrade {
     ""      "";
 }
 
+# Preserve an upstream nosniff header and add our default only when absent.
+map $upstream_http_x_content_type_options $proxy_nosniff {
+    ""      nosniff;
+    default "";
+}
+
 # The authenticated editor is embedded by the application. Preview HTML is
 # served only from its isolated host and carries a precise CSP frame-ancestors
 # header from the API; X-Frame-Options cannot express that cross-origin rule.
@@ -44,17 +50,67 @@ map $http_x_forwarded_proto $hsts_value {
     default "";
 }
 
+# Preserve a bounded caller X-Request-ID or fall back to Nginx's generated $request_id
+# so edge access logs and backend logs share one correlation ID (OPS-20).
+map $http_x_request_id $log_request_id {
+    "~^[A-Za-z0-9._:-]{1,128}$" $http_x_request_id;
+    default                     $request_id;
+}
+
+# Redact query strings containing sensitive credential parameters before writing
+# access logs (OPS-20). Non-sensitive query strings are preserved for diagnostics.
+map $args $sanitized_query_suffix {
+    ""                                                                                                                                      "";
+    ~*(?:^|&)(?:token|access_token|refresh_token|id_token|api_key|apikey|key|secret|password|passwd|auth|authorization|signature|sig|x-amz-signature|x-amz-security-token|ossaccesskeyid|jwt|session|credential)= "?[REDACTED]";
+    default                                                                                                                                 "?$args";
+}
+
+map $http_referer $sanitized_referer {
+    ""                                                                                                                                      "-";
+    ~*(?:[?&])(?:token|access_token|refresh_token|id_token|api_key|apikey|key|secret|password|passwd|auth|authorization|signature|sig|x-amz-signature|x-amz-security-token|ossaccesskeyid|jwt|session|credential)= "[REDACTED]";
+    default                                                                                                                                 $http_referer;
+}
+
+log_format reelforge_sanitized '$remote_addr - $remote_user [$time_local] '
+    '"$request_method $uri$sanitized_query_suffix $server_protocol" '
+    '$status $body_bytes_sent "$sanitized_referer" "$http_user_agent" '
+    'request_id=$log_request_id upstream_status=$upstream_status request_time=$request_time';
+
 server {
     listen 80 default_server;
     server_name _;
+    server_tokens off;
 
     root /usr/share/nginx/html;
     index index.html;
 
-    access_log /var/log/nginx/access.log combined;
+    access_log /var/log/nginx/access.log reelforge_sanitized;
+    error_log /var/log/nginx/error.log error;
 
-    # Larger upload window for ingest/audio assets posted through /api.
-    client_max_body_size 200m;
+    # Preserve upstream errors and their response bodies, including API 413s.
+    proxy_intercept_errors off;
+
+    # Same-origin desktop release manifest & frontend deploy fingerprint (OPS-04 / OPS-16).
+    # Must revalidate on every fetch and return 404 (not SPA index.html) when absent.
+    location = /desktop/manifest.json {
+        try_files $uri =404;
+        add_header Cache-Control "no-cache, must-revalidate" always;
+        add_header Strict-Transport-Security $hsts_value always;
+        add_header X-Frame-Options "DENY" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Cross-Origin-Resource-Policy "same-origin" always;
+    }
+
+    location = /version.json {
+        try_files $uri =404;
+        add_header Cache-Control "no-cache, must-revalidate" always;
+        add_header Strict-Transport-Security $hsts_value always;
+        add_header X-Frame-Options "DENY" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Cross-Origin-Resource-Policy "same-origin" always;
+    }
 
     # SPA shell + static assets. Keep the hash aligned with index.html;
     # theme-bootstrap.test.ts verifies the exact inline script bytes.
@@ -69,7 +125,7 @@ server {
         # /assets/* 不受影响，仍走下面 1 年 immutable 缓存。
         add_header Cache-Control "no-cache" always;
 
-        add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'sha256-JSwUmcl8veJm2cM7kLl5crI2PsYm8NZgFY+2wMazH6M='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://novelvideo-assets-chengdu.oss-cn-chengdu.aliyuncs.com https://nfg-web-assets.cdnfg.com https://nfg-web.oss-cn-chengdu.aliyuncs.com; media-src 'self' blob: https://novelvideo-assets-chengdu.oss-cn-chengdu.aliyuncs.com https://nfg-web-assets.cdnfg.com; font-src 'self' data:; connect-src 'self' https://novelvideo-assets-chengdu.oss-cn-chengdu.aliyuncs.com https://nfg-web-assets.cdnfg.com https://nfg-web.cdnfg.com https://dramaclaw-dl.cdnfg.com https://api.github.com; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self' ${CSP_PAYMENT_FORM_ORIGINS}; object-src 'none'${csp_upgrade}" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'sha256-JSwUmcl8veJm2cM7kLl5crI2PsYm8NZgFY+2wMazH6M='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://novelvideo-assets-chengdu.oss-cn-chengdu.aliyuncs.com https://nfg-web-assets.cdnfg.com https://nfg-web.oss-cn-chengdu.aliyuncs.com; media-src 'self' blob: https://novelvideo-assets-chengdu.oss-cn-chengdu.aliyuncs.com https://nfg-web-assets.cdnfg.com; font-src 'self' data:; connect-src 'self' https://novelvideo-assets-chengdu.oss-cn-chengdu.aliyuncs.com https://nfg-web-assets.cdnfg.com https://nfg-web.cdnfg.com https://dramaclaw-dl.cdnfg.com; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self' ${CSP_PAYMENT_FORM_ORIGINS}; object-src 'none'${csp_upgrade}" always;
         add_header Strict-Transport-Security $hsts_value always;
         add_header X-Frame-Options "DENY" always;
         add_header X-Content-Type-Options "nosniff" always;
@@ -92,7 +148,7 @@ server {
         proxy_hide_header Location;
 
         add_header Strict-Transport-Security $hsts_value always;
-        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Content-Type-Options $proxy_nosniff always;
         add_header X-Frame-Options "DENY" always;
         add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     }
@@ -111,6 +167,8 @@ server {
     # API and static media proxied to the in-cluster backend Service. Same-origin
     # avoids CORS and matches the cookie-auth flow (st_api_key HttpOnly cookie).
     location /api/ {
+        # The API enforces route-specific upload limits and returns structured 413s.
+        client_max_body_size 0;
         proxy_pass http://supertale_backend;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -122,6 +180,7 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Request-ID $log_request_id;
 
         # SSE: never buffer or cache; long timeouts to keep the channel alive.
         proxy_buffering off;
@@ -131,7 +190,7 @@ server {
         proxy_send_timeout 86400s;
 
         add_header Strict-Transport-Security $hsts_value always;
-        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Content-Type-Options $proxy_nosniff always;
         add_header X-Frame-Options $api_frame_options always;
         add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     }
@@ -145,13 +204,14 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Request-ID $log_request_id;
 
         proxy_buffering on;
         proxy_read_timeout 600s;
         proxy_send_timeout 600s;
 
         add_header Strict-Transport-Security $hsts_value always;
-        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Content-Type-Options $proxy_nosniff always;
         add_header X-Frame-Options "DENY" always;
         add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     }

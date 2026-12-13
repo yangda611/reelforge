@@ -1,14 +1,18 @@
 # ReelForge CE — 镜像模式：api 与 web 直接拉取已发布镜像（不构建）。
 # 这是双服务运行定义的唯一来源，docker-compose.yml（源码构建）通过 extends 复用它。
 #   cp .env.example .env && docker compose -f docker-compose.release.yml up -d
+# 统一官方镜像坐标（Docker Hub）：reelforge/reelforge 与 reelforge/reelforge-frontend。
 # 版本：DRAMACLAW_VERSION 来自 .env，未设时用下面的默认值；
-#      国内拉取慢：.env 设 DRAMACLAW_IMAGE_PREFIX=claymore-registry.cn-chengdu.cr.aliyuncs.com/dramaclaw（ACR 只放钉 tag）。
+#      国内拉取慢：.env 可选设 DRAMACLAW_IMAGE_PREFIX 切到镜像源（如 ACR，仅含钉死 tag）。
 # 双服务：api（:8780）+ web（:8080）。模型调用采用直连多渠道架构，不再部署内置 newapi / reelforge-gateway 容器。
 # 首启打开 http://localhost:8080 → 设置 → 模型配置，直接配置你的模型供应商或中转站渠道。
 services:
   api:
     image: ${DRAMACLAW_IMAGE_PREFIX:-reelforge}/reelforge:${DRAMACLAW_VERSION:-2.1.1}
     restart: unless-stopped
+    # 匹配后端停机排空预算（SSE 15s + uvicorn 优雅停机兜底 20s），避免 Docker 默认 10s
+    # SIGKILL 打断活动 SSE 流或任务清理钩子（OPS-06 / OPS-09）。
+    stop_grace_period: 35s
     # 运行时从宿主 .env 注入配置；允许没有 .env（首启后再补也行）。
     # environment: 块仍覆盖此处同名变量，保持 CE inline 模式强制不变。
     env_file:
@@ -24,8 +28,16 @@ services:
       NOVELVIDEO_OUTPUT_DIR: /data/output
       NOVELVIDEO_STATE_DIR: /data/state
       NOVELVIDEO_RUNTIME_DIR: /data/runtime
+      # Nginx connects over the Compose network. Host publication is set under ports.
+      NOVELVIDEO_API_HOST: "0.0.0.0"
+      NOVELVIDEO_API_PORT: "8780"
       DRAMACLAW_CHAT_BACKEND: "${DRAMACLAW_CHAT_BACKEND:-${SUPERTALE_CHAT_BACKEND:-hermes}}"
       HERMES_CLI_PATH: /usr/local/bin/hermes
+      # Single-tenant CE degrade valve: when the host kernel lacks unprivileged
+      # user namespaces or SUPERTALE_LINUX_SANDBOX is unset, Hermes workers warn
+      # loudly and degrade unsandboxed rather than locking out a single-tenant host.
+      # HTTP healthcheck below verifies API readiness; sandbox readiness is probed
+      # per Hermes worker launch.
       SUPERTALE_ALLOW_UNSANDBOXED: "1"
       # OpenFilm binds inside the API container's loopback namespace, which the host browser cannot
       # reach. Keep the original timeline editor in Compose deployments until an authenticated proxy
@@ -36,12 +48,26 @@ services:
       NEWAPI_BASE_URL: "${NEWAPI_BASE_URL:-}"
       # 直连多渠道架构下默认禁用旧版内置 NewAPI provisioner。
       NEWAPI_PROVISIONER_ENABLED: "${NEWAPI_PROVISIONER_ENABLED:-false}"
-    # 宿主发布端口可配，便于一机多套（每套换 ST_API_PORT + 换 -p 项目名）。
-    # 冒号右侧 8780 是容器内端口，固定不变（web 经内部网络访问它）。
+    # CE local-owner has no remote authentication. Keep host ports on loopback
+    # unless a trusted boundary enforces authentication, TLS, and network access.
     ports:
-      - "${ST_API_PORT:-8780}:8780"
+      - target: 8780
+        published: "${ST_API_PORT:-8780}"
+        host_ip: "${REELFORGE_BIND_ADDRESS:-127.0.0.1}"
     volumes:
       - ce-data:/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8780/api/v1/config', timeout=2).status == 200 else 1)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
 
   # SPA served by nginx, reverse-proxying /api + /static to the api service.
   # The image's BACKEND_HOST/PORT defaults target the EE/Helm deploy; here
@@ -50,14 +76,24 @@ services:
   web:
     image: ${DRAMACLAW_IMAGE_PREFIX:-reelforge}/reelforge-frontend:${DRAMACLAW_VERSION:-2.1.1}
     restart: unless-stopped
+    stop_grace_period: 15s
     environment:
       BACKEND_HOST: api
       BACKEND_PORT: "8780"
     # 浏览器打开的就是这个端口（默认 8080）。一机多套时换 ST_WEB_PORT。
     ports:
-      - "${ST_WEB_PORT:-8080}:80"
+      - target: 80
+        published: "${ST_WEB_PORT:-8080}"
+        host_ip: "${REELFORGE_BIND_ADDRESS:-127.0.0.1}"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/healthz >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     depends_on:
-      - api
+      api:
+        condition: service_healthy
 
 volumes:
   ce-data:

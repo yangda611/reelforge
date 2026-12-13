@@ -52,9 +52,22 @@ if (process.env.OPENFILM_STUDIO_READY_FILE) {
   writeFileSync(process.env.OPENFILM_STUDIO_READY_FILE, `${JSON.stringify(where)}\n`, { mode: 0o600 });
 }
 
-const stop = async () => {
-  await studio?.close();
-  process.exit(0);
+let stopping = false;
+const stop = async (signal) => {
+  if (stopping) return;
+  stopping = true;
+  const forceExit = setTimeout(() => {
+    console.error(`OpenFilm Studio timed out closing on ${signal}; exiting.`);
+    process.exit(1);
+  }, 5000);
+  forceExit.unref();
+  try {
+    await studio?.close();
+    process.exit(0);
+  } catch (error) {
+    console.error(String(error?.stack || error));
+    process.exit(1);
+  }
 };
-process.on("SIGINT", stop);
-process.on("SIGTERM", stop);
+process.on("SIGINT", () => { void stop("SIGINT"); });
+process.on("SIGTERM", () => { void stop("SIGTERM"); });

@@ -97,8 +97,8 @@ def test_source_edits_are_stored_as_patches() -> None:
     assert "flex h-11 min-w-0 items-center" in text
     assert "useKeptFlag('openfilm.project.layers', false)" in text
     assert "useKeptFlag('openfilm.project.layers', true)" in text
-    assert "<dc:creator>Dramaclaw</dc:creator>" in text
-    assert "`Dramaclaw A${i + 1}`" in text
+    assert "<dc:creator>ReelForge</dc:creator>" in text
+    assert "`ReelForge A${i + 1}`" in text
     assert "OPENFILM_NO_UPDATE_CHECK" in text
 
 

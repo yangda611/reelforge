@@ -1,3 +1,4 @@
+import i18n from '@/i18n';
 import { uploadFreezoneImage } from '@/api/ops';
 import { getNodeSize } from '@/features/canvas/application/autoLayout';
 import { loadImageElement } from '@/features/canvas/application/imageData';
@@ -23,7 +24,7 @@ export type CanvasVisionScene = {
 };
 
 export function needsCanvasVision(text: string): boolean {
-  return /画布|布局|排版|整理|重叠|对齐|排列|摆放|整体效果|越.*越乱|canvas|\blayout\b|\barrang\w*\b|\boverlap\w*\b/i.test(text);
+  return /画布|布局|排版|整理|重叠|对齐|排列|摆放|整体效果|越.*越乱|canvas|\blayout\b|\barrang\w*\b|\boverlap\w*\b/i.test(text); // i18n-exempt
 }
 
 function nodeString(node: CanvasNode, keys: string[]): string {
@@ -178,7 +179,7 @@ export async function prepareCanvasVisualOverview(
     attachment: {
       id: `canvas-visual-${canvasId}-${Date.now()}`,
       type: CANVAS_VISUAL_OVERVIEW_TYPE, mimeType: 'image/jpeg',
-      fileName: 'canvas-overview.jpg', label: '画布视觉概览', fileSize: blob.size,
+      fileName: 'canvas-overview.jpg', label: i18n.t('canvas.vision.overviewLabel'), fileSize: blob.size,
       url: uploaded.url,
       content: JSON.stringify({ source_url: uploaded.url, canvas_id: canvasId }),
     },

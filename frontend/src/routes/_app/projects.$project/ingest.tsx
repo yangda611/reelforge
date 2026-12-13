@@ -1902,10 +1902,7 @@ export function IngestPageContent({ project }: { project: string }) {
 
                 <label
                   htmlFor="ingest-content-harmonize"
-                  title={t("ingest.contentHarmonizeHint", {
-                    defaultValue:
-                      "默认开启：仅对涉警徽/武器/赌博/暴力冲突等高敏内容做合规等价替换，常规剧情不受影响",
-                  })}
+                  title={t("ingest.contentHarmonizeHint")}
                   className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-[13px] text-muted-foreground transition-colors hover:text-foreground"
                 >
                   <Checkbox

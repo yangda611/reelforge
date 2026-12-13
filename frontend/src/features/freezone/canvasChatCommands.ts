@@ -777,8 +777,8 @@ function isRetryableWorkflowActionError(error: string | null | undefined): boole
     "econnreset",
     "connection reset",
     "bad_response_body",
-    "队列已满",
-    "队列的任务已达",
+    "队列已满", // i18n-exempt
+    "队列的任务已达", // i18n-exempt
     "queue is full",
     "lane is full",
   ]
@@ -934,7 +934,7 @@ function isTruthyRegenerateValue(value: unknown): boolean {
   if (value === true) return true;
   if (typeof value === "number") return value === 1;
   if (typeof value !== "string") return false;
-  return ["1", "true", "yes", "y", "重新生成", "重生成", "覆盖"].includes(value.trim().toLowerCase());
+  return ["1", "true", "yes", "y", "重新生成", "重生成", "覆盖"].includes(value.trim().toLowerCase()); // i18n-exempt
 }
 
 function cleanOptionalString(value: unknown): string | undefined {
@@ -2469,7 +2469,7 @@ function isRedundantLegacyComposeGenerator(
   const label = String(data.displayName ?? data.title ?? "").trim().toLowerCase();
   const hasComposeIdentity =
     ["compose", "final_compose", "final_composition", "video_compose"].includes(stepId)
-    || ["最终合成", "成片合成", "最终成片合成", "final compose", "final composition"].includes(label);
+    || ["最终合成", "成片合成", "最终成片合成", "final compose", "final composition"].includes(label); // i18n-exempt
   if (!hasComposeIdentity) return false;
   const nodeByIdMap = new Map(nodes.map((candidate) => [candidate.id, candidate] as const));
   return edges.some(
@@ -4535,7 +4535,7 @@ function commandLabel(command: CanvasChatCommand): string {
     case "delete_nodes":
       return "删除节点";
     case "clear_canvas":
-      return "清空画布";
+      return i18next.t("canvas.chatCommands.clearCanvas");
     case "delete_edges":
       return "断开连接";
     case "create_edge":
@@ -5090,7 +5090,7 @@ function* applyCanvasChatCommandsInternal(
               .map((node) => node.id);
             const edgeIds = store.edges.map((edge) => edge.id);
             if (deletableNodeIds.length === 0 && edgeIds.length === 0) {
-              throw new Error("画布中没有可清空的普通节点或连接");
+              throw new Error(i18next.t("canvas.chatCommands.noClearableNodes"));
             }
             const deletion = deleteNodesOrEdges(
               [...deletableNodeIds, ...edgeIds],

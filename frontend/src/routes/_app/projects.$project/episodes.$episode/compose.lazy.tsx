@@ -2,24 +2,36 @@
 // Copyright (c) 2026 ClaymoreLab
 import { createLazyFileRoute, useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
+  AlertTriangle,
   ArrowUpRight,
   Download,
   FileText,
   Film,
   Loader2,
+  RotateCcw,
   Subtitles,
 } from "lucide-react";
 
-import { useComposeEpisode, useFinalVideo } from "@/lib/queries/video";
+import {
+  ComposeMissingClipsError,
+  useComposeEpisode,
+  useFinalVideo,
+  type ComposeEffectiveOptions,
+  type ComposeSubtitleStatus,
+} from "@/lib/queries/video";
 import { useEpisodeBeats, useEpisodeDetail } from "@/lib/queries/episodes";
 import { useProject, useUpdateProject } from "@/lib/queries/projects";
 import { useTaskController } from "@/hooks/use-task-controller";
 import { useBeatStates } from "@/hooks/use-beat-states";
 import { queryKeys } from "@/lib/query-keys";
 import { api } from "@/lib/api";
+import {
+  BackendStatusError,
+  backendErrorToastMessage,
+} from "@/lib/api-errors";
 import { p } from "@/lib/api-path";
 import { type StageId } from "@/lib/episode-stage-registry";
 import {
@@ -84,6 +96,47 @@ function MetaDot() {
   return <span className="text-muted-foreground/40">·</span>;
 }
 
+function isUnknownSaveOutcomeError(error: unknown): boolean {
+  if (error instanceof BackendStatusError) {
+    return error.status === 408 || error.status === 504;
+  }
+  if (error instanceof Error) {
+    if (
+      error.name === "TimeoutError" ||
+      error.name === "AbortError" ||
+      error instanceof TypeError
+    ) {
+      return true;
+    }
+    if (/\b(timeout|timed out|network|failed to fetch)\b/i.test(error.message)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveSubtitleStatusFromResult(
+  result: {
+    subtitle_status?: unknown;
+    subtitles_applied?: unknown;
+  } | null,
+  requestedSubtitles: boolean,
+): ComposeSubtitleStatus | null {
+  if (!result) return null;
+  if (
+    result.subtitle_status === "applied" ||
+    result.subtitle_status === "no_cues" ||
+    result.subtitle_status === "disabled"
+  ) {
+    return result.subtitle_status;
+  }
+  if (typeof result.subtitles_applied === "boolean") {
+    if (result.subtitles_applied) return "applied";
+    return requestedSubtitles ? "no_cues" : "disabled";
+  }
+  return null;
+}
+
 // ── InlineSwitch — lightweight toggle switch ────────────────────────
 
 function InlineSwitch({
@@ -91,19 +144,27 @@ function InlineSwitch({
   onChange,
   icon: Icon,
   label,
+  disabled = false,
 }: {
   checked: boolean;
   onChange: () => void;
   icon: React.ElementType;
   label: string;
+  disabled?: boolean;
 }) {
   return (
-    <label className="inline-flex cursor-pointer items-center gap-1.5">
+    <label
+      className={cn(
+        "inline-flex items-center gap-1.5",
+        disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer",
+      )}
+    >
       <span className="relative inline-flex h-4 w-7 shrink-0 items-center">
         <input
           type="checkbox"
           className="peer sr-only"
           checked={checked}
+          disabled={disabled}
           onChange={onChange}
         />
         <span className="absolute inset-0 rounded-full bg-white/[0.1] transition-colors peer-checked:bg-primary/40" />
@@ -121,8 +182,12 @@ function InlineSwitch({
 }
 
 function ComposeTabContent() {
+  const scope = Route.useParams();
+  return <EpisodeCompose key={JSON.stringify([scope.project, scope.episode])} {...scope} />;
+}
+
+function EpisodeCompose({ project, episode }: { project: string; episode: string }) {
   const { t } = useTranslation();
-  const { project, episode } = Route.useParams();
   const epNum = parseInt(episode, 10);
   const composeEpisode = useComposeEpisode(project, epNum);
   const { counts } = useBeatStates(project, epNum);
@@ -135,45 +200,206 @@ function ComposeTabContent() {
   const projectConfig = projectConfigRes.data?.data;
   const orientation = orientationForAspectRatio(projectConfig?.aspect_ratio) ?? "portrait";
 
-  const [addSubtitles, setAddSubtitles] = useState(true);
-  const [resolution, setResolution] = useState<Resolution>("720x1280");
+  const initialResolution = resolutionFor(
+    resolutionTier(projectConfig?.video_resolution),
+    orientation,
+  );
+  const initialSubtitles = projectConfig?.add_subtitles ?? true;
+
+  const [addSubtitles, setAddSubtitles] = useState(initialSubtitles);
+  const [resolution, setResolution] = useState<Resolution>(initialResolution);
+  const [savingResolution, setSavingResolution] = useState(false);
+  const [savingSubtitles, setSavingSubtitles] = useState(false);
+  const [prefSaveError, setPrefSaveError] = useState<{
+    key: "video_resolution" | "add_subtitles";
+    attemptedResolution?: Resolution;
+    attemptedSubtitles?: boolean;
+  } | null>(null);
+  const [effectiveOptions, setEffectiveOptions] =
+    useState<ComposeEffectiveOptions | null>(null);
+  const [subtitleStatus, setSubtitleStatus] =
+    useState<ComposeSubtitleStatus | null>(null);
+  const [composeMissingBeats, setComposeMissingBeats] = useState<number[]>([]);
   const [resultUrl, setResultUrl] = useState<string | null>(null);
-  const [actualDurationSec, setActualDurationSec] = useState<number | null>(null);
+  const [measuredDuration, setMeasuredDuration] = useState<{ url: string; seconds: number } | null>(null);
   const [composeConfirm, setComposeConfirm] = useState(false);
 
+  const mountedRef = useRef(true);
+  const confirmedResolutionRef = useRef<Resolution>(initialResolution);
+  const confirmedSubtitlesRef = useRef<boolean>(initialSubtitles);
+  const resolutionSaveSeqRef = useRef(0);
+  const subtitlesSaveSeqRef = useRef(0);
+  const savingResolutionRef = useRef(false);
+  const savingSubtitlesRef = useRef(false);
+  const requestedSubtitlesRef = useRef(initialSubtitles);
+
   useEffect(() => {
-    setResolution(
-      resolutionFor(resolutionTier(projectConfig?.video_resolution), orientation),
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const serverResolution = resolutionFor(
+      resolutionTier(projectConfig?.video_resolution),
+      orientation,
     );
+    confirmedResolutionRef.current = serverResolution;
+    if (!savingResolutionRef.current) {
+      setResolution(serverResolution);
+    }
   }, [orientation, projectConfig?.video_resolution]);
 
   useEffect(() => {
-    setAddSubtitles(projectConfig?.add_subtitles ?? true);
+    const serverSubtitles = projectConfig?.add_subtitles ?? true;
+    confirmedSubtitlesRef.current = serverSubtitles;
+    if (!savingSubtitlesRef.current) {
+      setAddSubtitles(serverSubtitles);
+    }
   }, [projectConfig?.add_subtitles]);
 
-  const persistComposePrefs = useCallback(
-    (updates: { video_resolution?: Resolution; add_subtitles?: boolean }) => {
-      void updateProject
-        .mutateAsync(updates)
-        .catch(() => toast.error(t("common.error")));
+  const saveResolutionPreference = useCallback(
+    async (next: Resolution) => {
+      const seq = resolutionSaveSeqRef.current + 1;
+      resolutionSaveSeqRef.current = seq;
+      savingResolutionRef.current = true;
+      setSavingResolution(true);
+      setResolution(next);
+      setPrefSaveError((prev) => (prev?.key === "video_resolution" ? null : prev));
+
+      try {
+        const res = await updateProject.mutateAsync({ video_resolution: next });
+        if (!mountedRef.current || resolutionSaveSeqRef.current !== seq) return;
+        const confirmed = resolutionFor(
+          resolutionTier(res?.data?.video_resolution ?? next),
+          orientation,
+        );
+        confirmedResolutionRef.current = confirmed;
+        setResolution(confirmed);
+      } catch (error) {
+        if (!mountedRef.current || resolutionSaveSeqRef.current !== seq) return;
+        if (isUnknownSaveOutcomeError(error) && typeof projectConfigRes.refetch === "function") {
+          try {
+            const refetched = await projectConfigRes.refetch();
+            if (!mountedRef.current || resolutionSaveSeqRef.current !== seq) return;
+            const refetchedConfig = refetched?.data?.data;
+            if (refetchedConfig) {
+              const refetchedOrientation =
+                orientationForAspectRatio(refetchedConfig.aspect_ratio) ?? orientation;
+              const serverValue = resolutionFor(
+                resolutionTier(refetchedConfig.video_resolution),
+                refetchedOrientation,
+              );
+              confirmedResolutionRef.current = serverValue;
+              setResolution(serverValue);
+              if (serverValue === next) {
+                return;
+              }
+              setPrefSaveError({ key: "video_resolution", attemptedResolution: next });
+              toast.error(t("episode.compose.prefSaveRollback"));
+              return;
+            }
+          } catch {
+            // Fall through to rollback using last confirmed server value.
+          }
+          if (!mountedRef.current || resolutionSaveSeqRef.current !== seq) return;
+        }
+        setResolution(confirmedResolutionRef.current);
+        setPrefSaveError({ key: "video_resolution", attemptedResolution: next });
+        toast.error(t("episode.compose.prefSaveRollback"));
+      } finally {
+        if (mountedRef.current && resolutionSaveSeqRef.current === seq) {
+          savingResolutionRef.current = false;
+          setSavingResolution(false);
+        }
+      }
     },
-    [t, updateProject],
+    [orientation, projectConfigRes, t, updateProject],
+  );
+
+  const saveSubtitlesPreference = useCallback(
+    async (next: boolean) => {
+      const seq = subtitlesSaveSeqRef.current + 1;
+      subtitlesSaveSeqRef.current = seq;
+      savingSubtitlesRef.current = true;
+      setSavingSubtitles(true);
+      setAddSubtitles(next);
+      setPrefSaveError((prev) => (prev?.key === "add_subtitles" ? null : prev));
+
+      try {
+        const res = await updateProject.mutateAsync({ add_subtitles: next });
+        if (!mountedRef.current || subtitlesSaveSeqRef.current !== seq) return;
+        const confirmed = res?.data?.add_subtitles ?? next;
+        confirmedSubtitlesRef.current = confirmed;
+        setAddSubtitles(confirmed);
+      } catch (error) {
+        if (!mountedRef.current || subtitlesSaveSeqRef.current !== seq) return;
+        if (isUnknownSaveOutcomeError(error) && typeof projectConfigRes.refetch === "function") {
+          try {
+            const refetched = await projectConfigRes.refetch();
+            if (!mountedRef.current || subtitlesSaveSeqRef.current !== seq) return;
+            const refetchedConfig = refetched?.data?.data;
+            if (refetchedConfig && typeof refetchedConfig.add_subtitles === "boolean") {
+              const serverValue = refetchedConfig.add_subtitles;
+              confirmedSubtitlesRef.current = serverValue;
+              setAddSubtitles(serverValue);
+              if (serverValue === next) {
+                return;
+              }
+              setPrefSaveError({ key: "add_subtitles", attemptedSubtitles: next });
+              toast.error(t("episode.compose.prefSaveRollback"));
+              return;
+            }
+          } catch {
+            // Fall through to rollback using last confirmed server value.
+          }
+          if (!mountedRef.current || subtitlesSaveSeqRef.current !== seq) return;
+        }
+        setAddSubtitles(confirmedSubtitlesRef.current);
+        setPrefSaveError({ key: "add_subtitles", attemptedSubtitles: next });
+        toast.error(t("episode.compose.prefSaveRollback"));
+      } finally {
+        if (mountedRef.current && subtitlesSaveSeqRef.current === seq) {
+          savingSubtitlesRef.current = false;
+          setSavingSubtitles(false);
+        }
+      }
+    },
+    [projectConfigRes, t, updateProject],
   );
 
   const handleResolutionChange = useCallback(
     (value: string | null) => {
+      if (savingResolutionRef.current) return;
       const next = resolutionFor(resolutionTier(value), orientation);
-      setResolution(next);
-      persistComposePrefs({ video_resolution: next });
+      void saveResolutionPreference(next);
     },
-    [orientation, persistComposePrefs],
+    [orientation, saveResolutionPreference],
   );
 
   const handleAddSubtitlesChange = useCallback(() => {
+    if (savingSubtitlesRef.current) return;
     const next = !addSubtitles;
-    setAddSubtitles(next);
-    persistComposePrefs({ add_subtitles: next });
-  }, [addSubtitles, persistComposePrefs]);
+    void saveSubtitlesPreference(next);
+  }, [addSubtitles, saveSubtitlesPreference]);
+
+  const handleRetryPrefSave = useCallback(() => {
+    if (!prefSaveError) return;
+    if (
+      prefSaveError.key === "video_resolution" &&
+      prefSaveError.attemptedResolution
+    ) {
+      void saveResolutionPreference(prefSaveError.attemptedResolution);
+      return;
+    }
+    if (
+      prefSaveError.key === "add_subtitles" &&
+      typeof prefSaveError.attemptedSubtitles === "boolean"
+    ) {
+      void saveSubtitlesPreference(prefSaveError.attemptedSubtitles);
+    }
+  }, [prefSaveError, saveResolutionPreference, saveSubtitlesPreference]);
 
   // Mirrors the old NiceGUI filename convention (videos/episodes/ep{NNN}_final.mp4).
   // The backend writes to this fixed path — display-only.
@@ -188,7 +414,9 @@ function ComposeTabContent() {
     (acc, b) => acc + (b.estimated_duration ?? 0),
     0,
   );
-  const durationLabel = formatDuration(actualDurationSec ?? totalDurationSec);
+  const durationLabel = formatDuration(
+    measuredDuration && measuredDuration.url === resultUrl ? measuredDuration.seconds : totalDurationSec,
+  );
 
   // De-dup: trust the episode title when present, else fall back to the
   // "第 N 集" header. Previous layout rendered both, which produced the
@@ -213,7 +441,21 @@ function ComposeTabContent() {
       queryKeys.finalVideo(project, epNum),
     ],
     onComplete: (result) => {
-      const r = result as { video_url?: string; url?: string } | null;
+      const r = result as {
+        video_url?: string;
+        url?: string;
+        subtitle_status?: unknown;
+        subtitles_applied?: unknown;
+        effective_options?: ComposeEffectiveOptions;
+      } | null;
+      if (r?.effective_options) {
+        setEffectiveOptions(r.effective_options);
+      }
+      const nextSubtitlesRequested =
+        r?.effective_options?.add_subtitles ?? requestedSubtitlesRef.current;
+      setSubtitleStatus(
+        resolveSubtitleStatusFromResult(r, nextSubtitlesRequested),
+      );
       const u = r?.video_url ?? r?.url;
       if (u) setResultUrl(u);
     },
@@ -237,22 +479,66 @@ function ComposeTabContent() {
     if (hydratedUrl) setResultUrl(hydratedUrl);
   }, [hydratedUrl, isComposing, resultUrl]);
 
-  useEffect(() => {
-    setActualDurationSec(null);
-  }, [resultUrl]);
+  const effectiveResolution = effectiveOptions?.resolution
+    ? resolutionFor(resolutionTier(effectiveOptions.resolution), orientation)
+    : resolution;
+  const effectiveAddSubtitles =
+    typeof effectiveOptions?.add_subtitles === "boolean"
+      ? effectiveOptions.add_subtitles
+      : addSubtitles;
+  const subtitleSummaryLabel =
+    subtitleStatus === "applied"
+      ? t("episode.compose.subtitleStatusApplied")
+      : subtitleStatus === "no_cues"
+        ? t("episode.compose.subtitleStatusNoCues")
+        : subtitleStatus === "disabled"
+          ? t("episode.compose.subtitleStatusDisabled")
+          : effectiveAddSubtitles
+            ? t("episode.compose.subtitlesOn")
+            : t("episode.compose.subtitlesOff");
 
   const handleCompose = async () => {
     try {
-      setResultUrl(null);
-      setActualDurationSec(null);
-      await composeEpisode.mutateAsync({
+      setComposeMissingBeats([]);
+      requestedSubtitlesRef.current = addSubtitles;
+      const receipt = await composeEpisode.mutateAsync({
         add_subtitles: addSubtitles,
         add_bgm: false,
         resolution,
       });
-      task.start();
-    } catch {
-      toast.error(t("common.error"));
+      if ("ok" in receipt && receipt.ok === false) {
+        toast.error(receipt.error || t("common.error"));
+        return;
+      }
+      const nextEffective =
+        receipt.effective_options ?? receipt.data?.effective_options ?? null;
+      if (nextEffective) {
+        setEffectiveOptions(nextEffective);
+        if (typeof nextEffective.add_subtitles === "boolean") {
+          requestedSubtitlesRef.current = nextEffective.add_subtitles;
+        }
+      }
+      setSubtitleStatus(null);
+      setResultUrl(null);
+      setMeasuredDuration(null);
+      task.start({
+        taskId: receipt.task_id ?? receipt.data?.task_id,
+        scope: receipt.scope ?? receipt.data?.scope,
+      });
+    } catch (error) {
+      if (error instanceof ComposeMissingClipsError) {
+        setComposeMissingBeats(error.missingBeatNumbers);
+        const beatsText = error.missingBeatNumbers
+          .map((n) => `#${n}`)
+          .join(t("episode.compose.missingItemSeparator"));
+        toast.error(
+          error.missingBeatNumbers.length > 0
+            ? t("episode.compose.missingClipsError", { beats: beatsText })
+            : error.message || t("episode.compose.missingClipsGeneric"),
+        );
+        return;
+      }
+      toast.error(backendErrorToastMessage(error, t));
     }
   };
 
@@ -380,13 +666,9 @@ function ComposeTabContent() {
                   {resultUrl ? (
                     <>
                       <MetaDot />
-                      <span>{resolutionLabel(resolution)}</span>
+                      <span>{resolutionLabel(effectiveResolution)}</span>
                       <MetaDot />
-                      <span>
-                        {addSubtitles
-                          ? t("episode.compose.subtitlesOn")
-                          : t("episode.compose.subtitlesOff")}
-                      </span>
+                      <span>{subtitleSummaryLabel}</span>
                       {durationLabel ? (
                         <>
                           <MetaDot />
@@ -471,42 +753,132 @@ function ComposeTabContent() {
           {!beatsEmpty && <hr className="border-border/30" />}
 
           {/* Config row + warning: below divider */}
-          {!beatsEmpty && !resultUrl && !isComposing && (
-            <div className="flex flex-col gap-5 pb-2 pt-1 lg:flex-row lg:items-center lg:justify-between lg:gap-8">
-              <div className="min-w-0 space-y-1.5">
-                <h2 className="text-base font-semibold text-amber-400">
-                  {t("episode.compose.blockerCount", { count: counts.compose.missing.length })}
-                </h2>
-                <p className="text-xs text-muted-foreground">
-                  {t("episode.compose.blockerSubtitle")}
-                </p>
-              </div>
-              <div className="flex shrink-0 flex-wrap items-center gap-6">
-                {/* Resolution */}
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[12px] text-muted-foreground">{t("episode.compose.resolution")}:</span>
-                  <Select value={resolution} onValueChange={handleResolutionChange}>
-                    <SelectTrigger className="!h-7 w-28 rounded-[6px] border border-white/10 bg-transparent py-0 text-[12px] font-medium text-foreground/85">
-                      <SelectValue>{() => resolutionLabel(resolution)}</SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      {resolutionOptions(orientation).map((value) => (
-                        <SelectItem key={value} value={value}>
-                          {resolutionLabel(value)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
+          {!beatsEmpty && !isComposing && (
+            <div className="flex flex-col gap-3 pb-2 pt-1">
+              <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between lg:gap-8">
+                {!resultUrl ? (
+                  <div className="min-w-0 space-y-1.5">
+                    <h2 className="text-base font-semibold text-amber-400">
+                      {t("episode.compose.blockerCount", { count: counts.compose.missing.length })}
+                    </h2>
+                    <p className="text-xs text-muted-foreground">
+                      {t("episode.compose.blockerSubtitle")}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="min-w-0" />
+                )}
+                <div className="flex shrink-0 flex-wrap items-center gap-6">
+                  {/* Resolution */}
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[12px] text-muted-foreground">{t("episode.compose.resolution")}:</span>
+                    <Select
+                      value={resolution}
+                      disabled={savingResolution}
+                      onValueChange={handleResolutionChange}
+                    >
+                      <SelectTrigger
+                        disabled={savingResolution}
+                        className="!h-7 w-28 rounded-[6px] border border-white/10 bg-transparent py-0 text-[12px] font-medium text-foreground/85 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <SelectValue>{() => resolutionLabel(resolution)}</SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>
+                        {resolutionOptions(orientation).map((value) => (
+                          <SelectItem key={value} value={value}>
+                            {resolutionLabel(value)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    {savingResolution && (
+                      <span
+                        role="status"
+                        aria-live="polite"
+                        className="inline-flex items-center gap-1 text-[11px] text-muted-foreground"
+                      >
+                        <Loader2 className="size-3 animate-spin" />
+                        {t("episode.compose.prefSaving")}
+                      </span>
+                    )}
+                  </div>
 
-                {/* Switches */}
-                <InlineSwitch
-                  checked={addSubtitles}
-                  onChange={handleAddSubtitlesChange}
-                  icon={Subtitles}
-                  label={t("video.addSubtitles")}
-                />
+                  {/* Switches */}
+                  <div className="flex items-center gap-1.5">
+                    <InlineSwitch
+                      checked={addSubtitles}
+                      disabled={savingSubtitles}
+                      onChange={handleAddSubtitlesChange}
+                      icon={Subtitles}
+                      label={t("video.addSubtitles")}
+                    />
+                    {savingSubtitles && (
+                      <span
+                        role="status"
+                        aria-live="polite"
+                        className="inline-flex items-center gap-1 text-[11px] text-muted-foreground"
+                      >
+                        <Loader2 className="size-3 animate-spin" />
+                        {t("episode.compose.prefSaving")}
+                      </span>
+                    )}
+                  </div>
+                </div>
               </div>
+
+              {prefSaveError && (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-foreground"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <AlertTriangle className="size-3.5 shrink-0 text-destructive" />
+                    {t("episode.compose.prefSaveRollback")}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={handleRetryPrefSave}
+                    disabled={savingResolution || savingSubtitles}
+                    className="h-7 gap-1 px-2.5 text-xs"
+                  >
+                    <RotateCcw className="size-3" />
+                    {t("episode.compose.prefSaveRetry")}
+                  </Button>
+                </div>
+              )}
+
+              {composeMissingBeats.length > 0 && (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-foreground"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <AlertTriangle className="size-3.5 shrink-0 text-amber-400" />
+                    {t("episode.compose.missingClipsError", {
+                      beats: composeMissingBeats
+                        .map((n) => `#${n}`)
+                        .join(t("episode.compose.missingItemSeparator")),
+                    })}
+                  </span>
+                  {resultUrl && (
+                    <span className="text-[11px] text-muted-foreground">
+                      {t("episode.compose.previousFinalPreserved")}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {resultUrl && subtitleStatus === "no_cues" && (
+                <div
+                  role="status"
+                  className="flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-foreground"
+                >
+                  <AlertTriangle className="size-3.5 shrink-0 text-amber-400" />
+                  {t("episode.compose.subtitleStatusNoCuesNotice")}
+                </div>
+              )}
             </div>
           )}
 
@@ -515,12 +887,13 @@ function ComposeTabContent() {
             // Vertical (9:16) drama clips are taller than they are wide.
             <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden">
               <video
+                key={resultUrl}
                 src={resultUrl}
                 controls
                 onLoadedMetadata={(e) => {
                   const dur = e.currentTarget.duration;
                   if (Number.isFinite(dur) && dur > 0) {
-                    setActualDurationSec(dur);
+                    setMeasuredDuration({ url: resultUrl, seconds: dur });
                   }
                 }}
                 className="block max-h-full max-w-full rounded-lg"

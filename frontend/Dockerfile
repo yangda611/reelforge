@@ -24,7 +24,9 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 
 COPY . .
+RUN rm -rf dist
 RUN pnpm build
+RUN test -f dist/index.html && test -f dist/version.json
 
 # Parse the rendered runtime template in CI without building the SPA image.
 FROM nginx:1.27-alpine AS nginx-config-test
@@ -50,9 +52,12 @@ ENV BACKEND_HOST=novelvideo-ui-staging \
     CSP_OPENFILM_PREVIEW_ORIGIN="" \
     NGINX_ENVSUBST_FILTER="^(BACKEND_HOST|BACKEND_PORT|CSP_PAYMENT_FORM_ORIGINS|CSP_OPENFILM_PREVIEW_ORIGIN)$"
 
-COPY --from=builder /app/dist /usr/share/nginx/html
+RUN rm -rf /usr/share/nginx/html/*
+COPY --from=builder /app/dist/ /usr/share/nginx/html/
 COPY --chmod=755 docker/19-payment-form-csp.envsh /docker-entrypoint.d/19-payment-form-csp.envsh
 COPY --chmod=755 docker/20-openfilm-preview.envsh /docker-entrypoint.d/20-openfilm-preview.envsh
 COPY docker/nginx.conf.template /etc/nginx/templates/default.conf.template
 
 EXPOSE 80
+STOPSIGNAL SIGQUIT
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD wget -qO- http://127.0.0.1/healthz >/dev/null || exit 1

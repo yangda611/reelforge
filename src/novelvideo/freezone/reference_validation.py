@@ -67,9 +67,11 @@ def validate_reference_config(config: dict) -> None:
 
 
 def _ffprobe(path: Path) -> dict:
+    from novelvideo.utils.ffmpeg import media_tool_command
+
     result = subprocess.run(
         [
-            "ffprobe",
+            media_tool_command("ffprobe"),
             "-v",
             "error",
             "-protocol_whitelist",

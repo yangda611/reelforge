@@ -349,9 +349,10 @@ def test_soft_delete_fences_before_the_irreversible_replace(
 
 # §3.3.3 的表：只有这两处**故意**不挂围栏，各带一条理由。
 _UNFENCED_BY_DESIGN = {
-    # 台账写在画布 rename 之后：此刻已经赢了竞态，围栏只会把「赢了但没记台账」
-    # 变成「赢了且抛异常」。丢一条台账 ＝ 下次重放退化成一次真实保存。
-    "append_idempotency_entry",
+    # 增量日志写在画布 rename 之后：此刻已经赢了竞态，围栏只会把「赢了但没记增量」
+    # 变成「赢了且抛异常」。丢一条 delta 只会让下次增量拉取退化成全量快照读取；
+    # 幂等回执（_SAVE_RECEIPTS）已随主画布在同一条带 fence= 的 atomic_write_json 中落盘。
+    "_append_canvas_delta_entry",
     # 墓碑跟在 `path.replace(target)` 之后，同一个关键区内已经过了不可逆点。
     "soft_delete_canvas",
 }

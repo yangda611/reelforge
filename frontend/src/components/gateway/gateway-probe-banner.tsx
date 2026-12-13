@@ -54,13 +54,8 @@ export function GatewayProbeBanner() {
           )}
         >
           {isAuthInvalid
-            ? t("project.gatewayProbeAuthInvalid", {
-                defaultValue:
-                  "网关 Key 已失效，请前往 设置 → 模型与渠道 更换",
-              })
-            : t("project.gatewayProbeUnreachable", {
-                defaultValue: "网关暂时无法连接，请检查网络后重试。",
-              })}
+            ? t("project.gatewayProbeAuthInvalid")
+            : t("project.gatewayProbeUnreachable")}
         </p>
         {probe.data?.model ? (
           <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">

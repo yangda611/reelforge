@@ -41,6 +41,7 @@ vi.mock("@/lib/queries/tasks", () => ({
 }));
 
 import { useTaskController } from "@/hooks/use-task-controller";
+import * as runtimeConfig from "@/lib/runtime-config";
 
 const KEY = { taskType: "single_video", project: "demo", episode: 1 } as const;
 
@@ -185,6 +186,20 @@ describe("useTaskController beat coverage", () => {
 
     await waitFor(() => expect(result.current.started).toBe(true));
     expect(result.current.covers(11)).toBe(true);
+  });
+
+  it("keeps an explicitly started v2 run pinned when another run has the same slot", async () => {
+    const capability = vi.spyOn(runtimeConfig, "supportsApiContractV2").mockImplementation((contract) => contract === "tasks");
+    state.tasks = [runningRegen({ task_id: "t2" })];
+    const { result } = renderController();
+    try {
+      act(() => result.current.start({ scope: "regen_1x1__ab12cd34ef56", taskId: "t1", beatNumbers: [9] }));
+      await waitFor(() => expect(result.current.started).toBe(true));
+      expect(result.current.covers(9)).toBe(true);
+      expect(result.current.covers(11)).toBe(false);
+    } finally {
+      capability.mockRestore();
+    }
   });
 
   // 用户报的 bug：beat 4 在跑视频，切到 beat 5 「立即生成」是灰的，而且 beat 5

@@ -57,4 +57,18 @@ describe("unified task completion channel", () => {
       taskKey,
     });
   });
+
+  it("routes an equal task key by project and waits for the requested run id", async () => {
+    const taskKey = "shared-slot";
+    const a = awaitTaskCompletion(taskKey, "project-a", { taskId: "run-a" });
+    const b = awaitTaskCompletion(taskKey, "project-b", { taskId: "run-b" });
+    const resolved = vi.fn();
+    void b.then(resolved);
+    publishTaskState({ ...taskState(taskKey, "completed"), task_id: "run-a" });
+    publishTaskState({ ...taskState(taskKey, "completed"), project_id: "project-b", task_id: "old" });
+    await expect(a).resolves.toMatchObject({ task_id: "run-a" });
+    expect(resolved).not.toHaveBeenCalled();
+    publishTaskState({ ...taskState(taskKey, "completed"), project_id: "project-b", task_id: "run-b" });
+    await expect(b).resolves.toMatchObject({ task_id: "run-b" });
+  });
 });

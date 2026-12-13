@@ -67,7 +67,15 @@
       "title": "Não foi possível carregar a página",
       "description": "Atualize a página e tente novamente."
     },
-    "versionUpdate": {},
+    "versionUpdate": {
+      "introBody": "Transforme romances ou ideias em minisséries: importe materiais em Fonte da história, gere guiões e storyboards no Freezone e depois monte e exporte.",
+      "introStart": "Começar a criar",
+      "introStep1": "Fonte da história: Carregue um romance ou cole texto",
+      "introStep2": "Freezone: Comece a partir de um modelo para gerar guiões e storyboards",
+      "introStep3": "Composição: Exporte o vídeo final",
+      "introTitle": "Bem-vindo ao ReelForge",
+      "introTagline": "Transforme romances ou ideias em minisséries"
+    },
     "logoHomeTooltip": "Clique para voltar ao centro de gestão de projetos"
   },
   "loginCinematic": {
@@ -326,7 +334,8 @@
     "hero": {
       "subtitle": "Do romance ao corte final: planeamento de episódios, design de personagens, storyboards, primeiros fotogramas, geração de vídeo e composição final. O fluxo principal percorre o pipeline passo a passo, enquanto o canvas organiza o mesmo trabalho como um grafo de nós — ambos partilham o mesmo conjunto de recursos. O cliente para computador gere os ficheiros multimédia locais, as renderizações longas e as atualizações automáticas.",
       "note": "Os instaladores vêm diretamente da CDN e atualizam-se automaticamente — basta instalar uma vez.",
-      "history": "Versões anteriores de todas as plataformas em"
+      "history": "Versões anteriores de todas as plataformas em",
+      "manifestUnavailable": "O manifesto de lançamento do desktop está indisponível no momento. Use o botão para abrir o GitHub Releases."
     },
     "platform": {
       "detected": "O seu sistema",
@@ -346,7 +355,8 @@
         "arch": "x64",
         "requirement": "Windows 10 ou posterior",
         "cta": "Transferir para Windows"
-      }
+      },
+      "fallbackCta": "Abrir GitHub Releases"
     },
     "preview": {
       "eyebrow": "Interface",
@@ -390,14 +400,16 @@
         "windowsValue": "10+ · x64",
         "autoUpdate": "Auto-atualização",
         "autoUpdateValue": "Ativado",
-        "license": "Licença"
+        "license": "Licença",
+        "unavailable": "Indisponível"
       },
       "checksum": {
         "label": "SHA-512",
         "note": "base64, cada linha corresponde ao instalador dessa plataforma acima",
         "copy": "Copiar",
         "copied": "Copiado",
-        "pending": "A verificar"
+        "pending": "A verificar",
+        "unavailable": "Indisponível (verifique no GitHub Releases)"
       }
     },
     "changelog": {
@@ -517,6 +529,10 @@
         "error": "Não foi possível alterar a palavra-passe. Tente novamente."
       },
       "languagePortuguese": "Português"
+    },
+    "settingsWarningTooltip": {
+      "gateway": "Modelos e canais não configurados",
+      "mediaStorage": "Armazenamento de multimédia não configurado: referências de personagens e imagem para imagem irão falhar"
     }
   },
   "organization": {
@@ -541,6 +557,10 @@
     }
   },
   "aiAssistant": {
+    "stoppingTurn": "A interromper…",
+    "stopUnconfirmed": "O servidor ainda não confirmou a interrupção.",
+    "checkStopStatus": "Verificar estado",
+    "retryStop": "Tentar interromper novamente",
     "directorRunMode": {
       "manualLabel": "Modo manual",
       "manualDescription": "Confirmar cada etapa de geração antes da execução",
@@ -694,7 +714,10 @@
     "scrollToBottom": "Voltar ao fim",
     "taskCompleteNotice": "✅ {{label}} foi concluído. Peça-me para mostrar o resultado ou avance para o passo seguinte.",
     "taskFailedNotice": "{{label}} falhou: {{reason}}\nCorrija o que o erro indica antes de continuar.",
-    "taskFailedUnknownReason": "não foi devolvido nenhum motivo específico"
+    "taskFailedUnknownReason": "não foi devolvido nenhum motivo específico",
+    "runtimeMissing": "Ambiente de execução do assistente local (Codex) não detetado. Transfira ou instale-o nas Definições.",
+    "runtimeMissingAction": "Instalar nas Definições",
+    "runtimeMissingShort": "Runtime do assistente em falta"
   },
   "freezone": {
     "chat": {
@@ -1244,6 +1267,14 @@
         "title": "Conflito ao guardar a área de trabalho",
         "detail": "Esta área de trabalho foi alterada noutra janela ou por outro utilizador. Atualizar elimina as suas alterações locais não guardadas; guardar uma cópia mantém a área de trabalho atual.",
         "snapshotHint": "As suas alterações locais não guardadas estão armazenadas no navegador — pode transferir uma cópia de segurança antes de decidir se pretende atualizar.",
+        "saveFailedTitle": "Falha ao guardar a tela",
+        "loadFailedTitle": "Não foi possível carregar a tela",
+        "retrySave": "Tentar guardar novamente",
+        "keepEditing": "Continuar a editar",
+        "discardAndReload": "Descartar alterações e recarregar",
+        "confirmDiscard": "Descartar as alterações locais e abrir a versão no servidor?",
+        "reloadFailed": "Não foi possível carregar a versão do servidor. O rascunho continua disponível.",
+        "exportLegacy": "Exportar cópia local antiga",
         "refresh": "Atualizar",
         "saveCopy": "Guardar como cópia",
         "savingCopy": "A guardar...",
@@ -1768,7 +1799,12 @@
     "tasks": "Centro de tarefas",
     "taskCenter": "Centro de tarefas",
     "aiAssistant": "Xia Director",
-    "freezone": "Freezone"
+    "freezone": "Freezone",
+    "aiAssistantHint": "Xia Director — Assistente de IA",
+    "assetsHint": "Biblioteca de recursos — Materiais",
+    "episodesHint": "Estúdio de episódios — Planos e storyboards",
+    "ingestHint": "Fonte da história — Importar materiais",
+    "stylesHint": "Estilo visual — Definições de estilo"
   },
   "characters": {
     "title": "Personagens",
@@ -2259,6 +2295,7 @@
     }
   },
   "project": {
+    "noSwitchableProjects": "Não há projetos disponíveis para trocar.",
     "create": "Criar projeto",
     "createCard": "Novo projeto",
     "actionsLabel": "Ações do projeto",
@@ -2445,7 +2482,10 @@
       "owner": "Proprietário"
     },
     "pikoWorldEntry": "Enter Piko Piko World",
-    "pikoWorldEntryDragHint": "Click to enter Piko Piko World; hold and drag to move"
+    "pikoWorldEntryDragHint": "Click to enter Piko Piko World; hold and drag to move",
+    "gatewayProbeAuthInvalid": "A chave API do gateway é inválida. Atualize-a em Definições -> Modelos e canais.",
+    "gatewayProbeAuthInvalidAction": "Atualizar nas Definições",
+    "gatewayProbeUnreachable": "Não é possível aceder ao gateway neste momento. Verifique a rede e tente novamente."
   },
   "assets": {
     "common": {
@@ -2639,6 +2679,8 @@
     "yearsAgo": "há {{count}} anos"
   },
   "common": {
+    "queryLoadFailed": "Não foi possível carregar os dados.",
+    "queryRefreshFailed": "Falha ao atualizar. Exibindo os últimos dados carregados.",
     "loading": "A carregar...",
     "back": "Voltar",
     "error": "Algo correu mal",
@@ -2956,7 +2998,8 @@
           "fix": "Se for prosa de romance, altere o tipo de projeto para Narrado. Se for um guião, adicione os cabeçalhos de cena."
         }
       }
-    }
+    },
+    "startHint": "Carregue um ficheiro ou cole texto primeiro"
   },
   "video": {
     "voiceSelect": "Voz",
@@ -3231,7 +3274,8 @@
       "generationComplete": "Concluído",
       "progress": "Progresso: {{percent}}%",
       "openHint": "Clique para abrir",
-      "closeHint": "Clique para recolher"
+      "closeHint": "Clique para recolher",
+      "connectingSlow": "A ligação inicial pode demorar alguns segundos, aguarde"
     },
     "chatStatus": {
       "running": "{{count}} em geração",
@@ -3311,7 +3355,8 @@
       },
       "logs": {
         "placeholder": "Ainda não há registos."
-      }
+      },
+      "localTimeSuffix": "{{time}} (hora local)"
     },
     "status": {
       "submitting": "A enviar",
@@ -3401,7 +3446,12 @@
       "sourceTextLabel": "Texto de origem da batida",
       "sourceTextLabelNarrated": "Reescrita de IA/cópia de origem",
       "sourceTextLabelDrama": "Cópia de origem",
-      "sourceTextMeta": "Alterações guardadas automaticamente, {{count}} linhas no total",
+      "sourceTextMeta": "Gravação ao sair do campo · {{count}} caracteres",
+      "paragraphCount": "{{count}} parágrafos",
+      "leaveDraftTitle": "Texto de origem por guardar",
+      "leaveDraftPrompt": "Guardar as alterações ao texto de origem antes de sair deste episódio?",
+      "discardAndLeave": "Descartar e continuar",
+      "saveAndLeave": "Guardar e continuar",
       "sourceTextPlaceholder": "Adicione o texto de origem do episódio utilizado para gerar as batidas linha a linha.",
       "sourceTextPlaceholderNarrated": "Clique em Reescrita de IA para gerar a narração ou edite a cópia de origem antes de gerar o guião.",
       "sourceTextPlaceholderDrama": "A cópia de origem é utilizada para gerar o guião e pode ser editada diretamente.",
@@ -3893,7 +3943,23 @@
         "allVideosReady": "Todos os clipes deste episódio já possuem vídeo",
         "videosEnqueued": "{{count}} vídeo(s) enfileirado(s)",
         "videosDeferredSuffix": ", {{count}} adiado(s) por limite da fila",
-        "videosErrorsSuffix": ", {{count}} falhou(aram) na pré-verificação"
+        "videosErrorsSuffix": ", {{count}} falhou(aram) na pré-verificação",
+        "feedbackAllReady": "Todos os {{count}} quadros selecionados já estão prontos",
+        "bucketSeparator": "; ",
+        "bucketReady": "{{count}} prontos",
+        "bucketEnqueued": "{{count}} na fila",
+        "bucketDeferred": "{{count}} adiados por limite da fila; reenvie depois",
+        "bucketFailed": "{{count}} com falha",
+        "bucketInvalid": "{{count}} inválidos",
+        "feedbackPartialTitle": "Alguns quadros falharam no envio",
+        "issueItemFailed": "Quadro #{{beat}} falhou: {{reason}}",
+        "issueItemInvalid": "Quadro #{{beat}} inválido: {{reason}}",
+        "invalidReasonDefault": "Quadro inválido para envio",
+        "retryFailedCount": "Tentar novamente apenas falhas ({{count}})",
+        "capacityLimitedTitle": "Capacidade da fila de vídeo atingida",
+        "capacityLimitedFallback": "A fila de geração de vídeo está cheia no momento. Tente novamente mais tarde.",
+        "capacityLimitedBeats": "Não enfileirados: {{beats}}",
+        "submissionUnconfirmed": "Resultado do envio não confirmado. Verifique o status das tarefas antes de tentar novamente."
       },
       "verify": {
         "notRun": "Não executado",
@@ -3972,7 +4038,17 @@
       "blockerSubtitle": "Ainda faltam recursos nas seguintes batidas. Conclua-as antes de compor.",
       "missingItemSeparator": ", ",
       "missingItems": "Em falta: {{items}}",
-      "beatLabel": "Batida"
+      "beatLabel": "Batida",
+      "prefSaving": "Salvando…",
+      "prefSaveRollback": "Falha ao salvar; configuração anterior restaurada",
+      "prefSaveRetry": "Tentar novamente",
+      "missingClipsError": "Faltam vídeos de cena ({{beats}}). Gere-os antes de compor.",
+      "missingClipsGeneric": "Alguns vídeos de cena estão ausentes; não é possível compor.",
+      "previousFinalPreserved": "Vídeo final anterior preservado",
+      "subtitleStatusApplied": "Legendas aplicadas",
+      "subtitleStatusNoCues": "Sem legendas disponíveis",
+      "subtitleStatusNoCuesNotice": "Nenhuma legenda utilizável foi encontrada para este episódio; renderizado sem legendas.",
+      "subtitleStatusDisabled": "Legendas desativadas"
     },
     "gate": {
       "scriptIdentitiesRequired": "Este episódio não tem identidades planeadas. Primeiro, selecione as identidades dos personagens no painel de origem.",
@@ -4098,6 +4174,56 @@
       "batchNoStartable": "Todos os episódios já estão em execução, revisão ou concluídos",
       "batchStartedToast": "Piloto de 2 etapas iniciado em paralelo para {{count}} episódio(s)",
       "batchStartButton": "Executar pendentes ({{count}})"
+    },
+    "scriptBeatPreview": {
+      "assetKind": {
+        "identity": "Personagem",
+        "scene": "Cena",
+        "prop": "Adereço",
+        "voice": "Voz",
+        "first_frame": "Primeiro fotograma"
+      },
+      "batchFillMissingPrompts": "Preencher prompts em falta ({{count}})",
+      "batchGeneratingPrompts": "A atualizar em lote...",
+      "batchRegenPrompts": "Atualizar prompts de vídeo em lote",
+      "durationAssessmentTitle": "[Avaliação de duração]",
+      "constraintSatisfied": "Cumpre os requisitos",
+      "languageLabel": "Idioma: ",
+      "defaultLanguage": "Mandarim",
+      "segmentConstraintLabel": "Limite de segmento: ",
+      "maxSegmentSeconds": "Máx. {{seconds}}s por segmento",
+      "segmentsTotalLabel": "Segmentos / Total: ",
+      "segmentsTotalValue": "{{segments}} segmentos / {{seconds}}s",
+      "styleRatioLabel": "Estilo / Proporção: ",
+      "defaultStyle": "Predefinido",
+      "assetManifestTitle": "[Lista de preparação de recursos]",
+      "assetReady": "Pronto",
+      "assetPending": "Por associar",
+      "segmentLabel": "Segmento {{number}}",
+      "segmentLabelWithTitle": "Segmento {{number}} | {{title}}",
+      "shotCountBadge": "{{count}} planos",
+      "plannedDurationBadge": "Previsto {{seconds}}s",
+      "promptReady": "Prompt pronto",
+      "promptPending": "Prompt pendente",
+      "syncingPrompt": "A atualizar...",
+      "syncPrompt": "Atualizar prompt de vídeo",
+      "shotTitleFallback": "Seg {{beat}}-Plano {{shot}}",
+      "editShot": "Editar",
+      "fieldSubTitle": "Subtítulo",
+      "fieldPlannedSeconds": "Segundos previstos",
+      "fieldShotScale": "Escala do plano",
+      "fieldCameraAngle": "Ângulo da câmara",
+      "fieldCameraMotion": "Movimento da câmara",
+      "fieldShotContent": "Conteúdo do plano",
+      "fieldSpokenText": "Diálogo / Monólogo (manter original)",
+      "cancelEdit": "Cancelar",
+      "saveShot": "Guardar plano",
+      "shotBasicInfoLabel": "Informação base do plano: ",
+      "plannedSecondsShort": "Previsto {{seconds}}s",
+      "defaultShotScale": "Plano médio",
+      "defaultCameraAngle": "Nível dos olhos",
+      "defaultCameraMotion": "Câmara fixa",
+      "shotContentLabel": "Conteúdo do plano: "
     }
   },
   "audioType": {
@@ -5499,6 +5625,29 @@
       "flagOff": "Off",
       "makeStory": "Make interactive story",
       "noVariablesHint": "Add a variable in 'Variables' (group header) first to set conditions / effects"
+    },
+    "templatePicker": {
+      "blank": "Tela em branco",
+      "blankDesc": "Comece do zero e construa ao seu ritmo",
+      "groupLabel": "Guião -> Gerador de guião",
+      "novel": "Minissérie adaptada de romance",
+      "novelDesc": "Importe de um romance, defina o guião e gere os storyboards",
+      "original": "Minissérie de guião original",
+      "originalDesc": "Escreva a partir de um guião em branco e gere os storyboards",
+      "subtitle": "Escolha um ponto de partida com o Guião e o Gerador de guião já ligados",
+      "title": "Começar a partir de um modelo",
+      "novelNodeName": "Adaptação de romance · Guião",
+      "novelPrompt": "Adapte o Capítulo 1 do romance importado para o Episódio 1 de uma minissérie: mantenha o conflito principal e divida em 10 planos, descrevendo imagem, personagens e diálogo em uma frase cada.",
+      "originalNodeName": "Guião original",
+      "originalPrompt": "Escreva um guião de curta-metragem de 1 minuto: noite chuvosa, estação antiga, uma carta atrasada. Comece pela sinopse e divida em 10 planos.",
+      "storyboardGenNodeName": "Gerador de guião"
+    },
+    "vision": {
+      "overviewLabel": "Visão geral visual da tela"
+    },
+    "chatCommands": {
+      "clearCanvas": "Limpar tela",
+      "noClearableNodes": "Não existem nós ou ligações normais para limpar na tela"
     }
   },
   "tool": {
@@ -6885,6 +7034,23 @@
     },
     "imageGenNode": {
       "billingRuleMissingSubmit": "A geração de imagens não foi iniciada: a regra de faturação não está configurada. Peça a um administrador para configurar a regra de créditos e tente novamente."
+    },
+    "menuDesc": {
+      "audio": "Gerar locuções, música ou efeitos sonoros",
+      "beatContext": "Adicionar contexto narrativo ao plano",
+      "htmlArtifact": "Criar um mini widget web interativo",
+      "image": "Gerar imagens com IA ou editar imagem para imagem",
+      "interactiveAd": "Criar um anúncio interativo com o Xia Director",
+      "interactiveStory": "Criar uma história interativa com o Xia Director",
+      "pano360Viewer": "Visualizar cenas panorâmicas 360°",
+      "previz": "Pré-visualizar posicionamento e movimento de câmara",
+      "script": "Escrever texto de guião ou storyboard",
+      "textAnnotation": "Escrever texto, notas ou prompts",
+      "threeDWorld": "Cena 3D na perspetiva do realizador",
+      "upload": "Carregar imagens ou vídeos como recursos",
+      "video": "Gerar ou editar clipes de vídeo",
+      "videoBreakdown": "Analisar um vídeo de referência fotograma a fotograma",
+      "videoCompose": "Juntar vários vídeos numa montagem final"
     }
   },
   "viewer": {
@@ -7264,7 +7430,17 @@
     },
     "videoIndex": "View video {{index}}",
     "imageDetails": "View image details",
-    "imageIndex": "View image {{index}}"
+    "imageIndex": "View image {{index}}",
+    "zoomToolbar": "Controles de zoom",
+    "zoomOut": "Diminuir zoom",
+    "zoomIn": "Aumentar zoom",
+    "zoomPercentLabel": "Zoom atual {{percent}}%",
+    "resetView": "Redefinir visualização (100%)",
+    "downloadImage": "Baixar imagem",
+    "loadingMedia": "Carregando…",
+    "loadFailed": "Falha ao carregar mídia",
+    "retry": "Tentar novamente",
+    "noValidMedia": "Nenhuma mídia válida para visualizar"
   },
   "split": {
     "title": "Extrair células da grelha",
@@ -7538,7 +7714,8 @@
       "modes": {
         "official": "Oficial",
         "custom": "Personalizado",
-        "hybrid": "Híbrido local + oficial"
+        "hybrid": "Híbrido local + oficial",
+        "officialCustom": "Gateway personalizado (Espaço oficial)"
       },
       "fields": {
         "baseUrl": "URL da NewAPI",
@@ -7565,14 +7742,17 @@
         "mediaCatalogStatus": "Versão {{version}} · {{count}} modelos · {{source}}",
         "mediaCatalogSources": {
           "bundled": "Integrado",
-          "remote": "Atualização online"
+          "remote": "Atualização online",
+          "gateway": "Gateway atual"
         },
         "mediaCatalogAutoUpdate": "Atualizar automaticamente os modelos oficiais",
         "mediaCatalogAutoUpdateHint": "Verificar periodicamente em segundo plano e aplicar imediatamente as atualizações compatíveis ao abrir as Definições.",
         "mediaCatalogCheckNow": "Procurar atualizações",
         "mediaCatalogUpdated": "O catálogo oficial de modelos multimédia foi atualizado.",
         "mediaCatalogUpToDate": "O catálogo oficial de modelos multimédia está atualizado.",
-        "mediaCatalogCheckFailed": "Não foi possível verificar o catálogo oficial de modelos multimédia. Tente novamente mais tarde."
+        "mediaCatalogCheckFailed": "Não foi possível verificar o catálogo oficial de modelos multimédia. Tente novamente mais tarde.",
+        "mediaCatalogBundledNote": "Catálogo integrado do relay oficial (independente do gateway atual)",
+        "thirdPartyNote": "O endereço atual não é o relay oficial; o modelo de texto usará o modelo indicado abaixo."
       },
       "brainclaw": {
         "tab": "BrainClaw (recomendado)",
@@ -8544,7 +8724,20 @@
         "decision_required": "Decisão necessária",
         "unsupported": "Não suportado"
       }
-    }
+    },
+    "importModeLabel": "Modo de importação",
+    "modeNative": "Instalação nativa sem perdas (Markdown Skill)",
+    "modeNativeHint": "Mantém SKILL.md e todas as referências/recursos intactos, sem reescrita nem espera de IA. Invoque com / no chat após instalar.",
+    "modeWorkflow": "Converter para fluxo de tela (Workflow JSON)",
+    "modeWorkflowHint": "Usa IA para compilar em Skill + Recipes JSON nativo para encadear geração automática multi-nó na tela.",
+    "nativeBadge": "Nativo",
+    "nativeFileCount": "{{count}} ficheiros",
+    "nativeFilesLabel": "Ficheiros preservados",
+    "nativeInstalledListTitle": "Skills nativas sem perdas instaladas",
+    "nativeRemoved": "Skill nativa desinstalada.",
+    "nativeSubmitted": "Instalada sem perdas como skill nativa. Escreva / no chat do Freezone para a invocar.",
+    "recordNativeInstalled": "Todos os documentos preservados sem perdas. Invoque no chat escrevendo",
+    "removeNative": "Desinstalar"
   },
   "htmlArtifact": {
     "actionGenerate": "Gerar página Web",

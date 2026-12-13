@@ -3,6 +3,7 @@
 import { createFileRoute, useNavigate, useRouter } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { QueryLoadError } from "@/components/query-load-error";
 import { toast } from "sonner";
 import { motion } from "framer-motion";
 import {
@@ -1513,7 +1514,14 @@ function ProjectDashboard() {
       </div>
 
       {/* Grid / list / empty states */}
-      {allSummaries.isLoading ? (
+      {allSummaries.error && (
+        <QueryLoadError
+          cached={allSummaries.data !== undefined}
+          fetching={allSummaries.isFetching}
+          retry={allSummaries.refetch}
+        />
+      )}
+      {!allSummaries.data && allSummaries.error ? null : !allSummaries.data ? (
         view === "list" ? (
           <LoadingList />
         ) : (

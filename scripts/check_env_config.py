@@ -37,6 +37,10 @@ DYNAMIC_ENV_ALLOWLIST: tuple[tuple[re.Pattern[str], str], ...] = (
         "Written to os.environ in src/novelvideo/cognee/config.py for Cognee to consume; "
         "no direct runtime read.",
     ),
+    (
+        re.compile(r"^REELFORGE_BIND_ADDRESS$"),
+        "Consumed by docker-compose*.yml host_ip port bindings for CE API/Web ports.",
+    ),
 )
 THIRD_PARTY_ENV_ALLOWLIST: tuple[tuple[re.Pattern[str], str], ...] = ()
 COMMON_REVERSE_ENV_ALLOWLIST: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -138,7 +142,7 @@ COMMON_REVERSE_ENV_ALLOWLIST: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(
             r"^(?:NOVELVIDEO_API_HOST|NOVELVIDEO_API_PORT|NOVELVIDEO_API_URL|NOVELVIDEO_DATA_ROOT|"
             r"NOVELVIDEO_API_WORKERS|NOVELVIDEO_API_TIMEOUT|NOVELVIDEO_API_READY_TIMEOUT|"
-            r"NOVELVIDEO_API_GRACEFUL_SHUTDOWN_TIMEOUT|"
+            r"NOVELVIDEO_API_GRACEFUL_SHUTDOWN_TIMEOUT|NOVELVIDEO_SHUTDOWN_DRAIN_TIMEOUT|"
             r"NOVELVIDEO_TIMEOUT|"
             r"NOVELVIDEO_RUNTIME_DIR|NOVELVIDEO_STATE_DIR|NOVELVIDEO_TASK_STARTING_TIMEOUT|"
             r"NOVELVIDEO_UI_HOST|NOVELVIDEO_UI_PORT|NOVELVIDEO_WORKERS|"
@@ -146,7 +150,12 @@ COMMON_REVERSE_ENV_ALLOWLIST: tuple[tuple[re.Pattern[str], str], ...] = (
             r"NOVELVIDEO_LOGFIRE_SERVICE|ST_CANVAS_LOCK_TIMING|ST_HERMES_.*|"
             r"ST_LITESTREAM_ENABLED|ST_LOCAL_USERNAME|"
             r"ST_PROJECT_TASK_TIMEOUT_S|ST_SPLAT_TRANSFORM_BIN|"
-            r"ST_WORKFLOW_RUN_MAX_TERMINAL_RECORDS|ST_WORKFLOW_RUN_RETENTION_DAYS)$"
+            r"ST_WORKFLOW_RUN_MAX_TERMINAL_RECORDS|ST_WORKFLOW_RUN_RETENTION_DAYS|"
+            r"LLM_REASONING_EFFORT|NEWAPI_TRUST_ENV|OFFICIAL_MEDIA_CATALOG_MANIFEST_URL|"
+            r"REELFORGE_(?:ASSET|STORYBOARD)_SKILLS_DIR|"
+            r"S9_(?:LLM_CONCURRENCY|STAGE1_MAX_TOKENS|STAGE1_REASONING_EFFORT|"
+            r"STAGE2_MAX_TOKENS|STAGE2_REASONING_EFFORT)|"
+            r"VITE_API_URL|WEB_SEARCH_API_KEY)$"
         ),
         "Local runtime/dev override with code default; not required in committed templates.",
     ),

@@ -1300,6 +1300,8 @@ class HermesPool:
         username: str,
         agent_profile: str,
         thread_id: str,
+        *,
+        expected_turn_id: str | None = None,
     ) -> bool:
         """Close only the exact Hermes session that owned a disconnected turn."""
 
@@ -1311,6 +1313,8 @@ class HermesPool:
             key = self._slot_key(username, profile)
             slot = self._slots.get(key)
             if slot is None or str(slot.thread.id or "").strip() != expected_thread_id:
+                return False
+            if expected_turn_id is not None and getattr(slot.thread, "active_turn_id", None) != expected_turn_id:
                 return False
             self._slots.pop(key, None)
             await self._close_slot(slot)
@@ -1405,15 +1409,29 @@ class HermesPool:
             slot.last_used = time.time()
             return True
 
-    async def close_all(self) -> None:
+    async def close_all(self, *, per_worker_timeout: float = 5.0) -> None:
         """Tear down every worker (graceful shutdown)."""
         async with self._lock:
-            for slot in list(self._slots.values()):
-                await self._close_slot(slot)
+            slots = list(self._slots.values())
             self._slots.clear()
-        if self._cleanup_task is not None:
-            self._cleanup_task.cancel()
-            self._cleanup_task = None
+        for slot in slots:
+            try:
+                await asyncio.wait_for(self._close_slot(slot), timeout=per_worker_timeout)
+            except Exception:
+                _log.warning(
+                    "Hermes worker close timed out or failed for user=%s profile=%s",
+                    slot.username,
+                    slot.agent_profile,
+                    exc_info=True,
+                )
+        cleanup_task = self._cleanup_task
+        self._cleanup_task = None
+        if cleanup_task is not None:
+            cleanup_task.cancel()
+            try:
+                await cleanup_task
+            except (asyncio.CancelledError, Exception):
+                pass
 
     def stats(self) -> dict:
         return {

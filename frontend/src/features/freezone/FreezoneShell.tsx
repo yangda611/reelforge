@@ -2,11 +2,16 @@ import { startCanvasCommandStream } from "./canvasCommandStream";
 import { canvasCreationActions } from "@/features/canvas/application/nodeCatalog";
 import { uuidGenerator } from "@/features/canvas/infrastructure/idGenerator";
 import { htmlArtifactNodePatches } from '@/features/html-artifacts/nodeMetadata';
-import { HtmlArtifactEditor } from '@/features/html-artifacts/HtmlArtifactEditor';
 import { HTML_ARTIFACT_OPEN_EVENT, HTML_ARTIFACT_REFERENCE_EVENT, HTML_ARTIFACT_UPDATED_EVENT, type HtmlArtifactTarget } from '@/features/html-artifacts/api';
+
+const HtmlArtifactEditor = lazy(() =>
+  import('@/features/html-artifacts/HtmlArtifactEditor').then((mod) => ({
+    default: mod.HtmlArtifactEditor,
+  })),
+);
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent, RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -21,10 +26,19 @@ import {
 } from "lucide-react";
 import { Canvas } from "@/features/canvas/Canvas";
 import { selectNodeExclusively } from "@/features/canvas/application/nodeSelection";
-import { VideoComposeWorkspace } from "@/features/canvas/compose/VideoComposeWorkspace";
 import { NodeReplaceDragPreview } from "@/features/canvas/ui/NodeReplaceDragPreview";
-import { AssetBoardView } from "@/features/canvas/ui/asset-board/AssetBoardView";
 import { CANVAS_PANEL_SURFACE_CLASS } from "@/features/canvas/ui/canvasControlStyles";
+
+const VideoComposeWorkspace = lazy(() =>
+  import("@/features/canvas/compose/VideoComposeWorkspace").then((mod) => ({
+    default: mod.VideoComposeWorkspace,
+  })),
+);
+const AssetBoardView = lazy(() =>
+  import("@/features/canvas/ui/asset-board/AssetBoardView").then((mod) => ({
+    default: mod.AssetBoardView,
+  })),
+);
 import { APP_HEADER_HEIGHT, TASK_STATUS_BAR_HEIGHT } from "@/components/layout/layout-metrics";
 import {
   listCharacters,
@@ -60,9 +74,33 @@ import {
   mcpDirectCanvasApplyEnabled,
   openFilmStudioEnabled,
 } from "@/lib/runtime-config";
-import { SuperChatPanel } from "@/features/superchat/superchat-panel";
 import type { ChatAttachment } from "@/features/superchat/types";
-import { CommitDialog } from "./commit/CommitDialog";
+
+const SuperChatPanel = lazy(() =>
+  import("@/features/superchat/superchat-panel").then((mod) => ({
+    default: mod.SuperChatPanel,
+  })),
+);
+const CommitDialog = lazy(() =>
+  import("./commit/CommitDialog").then((mod) => ({
+    default: mod.CommitDialog,
+  })),
+);
+const CreateIdentityDialog = lazy(() =>
+  import("@/pipeline-import/CreateIdentityDialog").then((mod) => ({
+    default: mod.CreateIdentityDialog,
+  })),
+);
+const CompareDialog = lazy(() =>
+  import("@/pipeline-import/CompareDialog").then((mod) => ({
+    default: mod.CompareDialog,
+  })),
+);
+const MaskEditor = lazy(() =>
+  import("@/pipeline-import/MaskEditor").then((mod) => ({
+    default: mod.MaskEditor,
+  })),
+);
 import { promoteToAsset } from "./commit/promoteToAsset";
 import { commitDirectorRenderFromCanvasSource } from "./commit/directorRenderCommit";
 import {
@@ -72,9 +110,6 @@ import {
 } from "./commit/sceneDirectorWorldCommit";
 import { nodeDataAfterCommittedSlot } from "./commit/committedNodePatch";
 import { isCommitCandidateData } from "./commit/commitEligibility";
-import { CreateIdentityDialog } from "@/pipeline-import/CreateIdentityDialog";
-import { CompareDialog } from "@/pipeline-import/CompareDialog";
-import { MaskEditor } from "@/pipeline-import/MaskEditor";
 import { AssetLibraryPanel } from "./AssetLibraryPanel";
 import { CanvasDebugPanel } from "./CanvasDebugPanel";
 import type { PushResult, PushTarget, PushTargetKind } from "@/api/push";
@@ -96,7 +131,8 @@ import {
 import { withImageCacheBust } from "@/features/canvas/application/imageData";
 import { queryKeys } from "@/lib/query-keys";
 import { SESSION_EXPIRED_EVENT } from "@/lib/session-expiry";
-import { useCanvasSync, type CanvasSyncStatus, type ConflictSnapshot } from "./useCanvasSync";
+import { useCanvasSync, type CanvasSyncStatus } from "./useCanvasSync";
+import { CanvasSaveRecovery, downloadCanvasSnapshot } from "./CanvasSaveRecovery";
 import { prefetchFreezoneImageModels } from "@/features/canvas/hooks/useFreezoneImageModels";
 import { prefetchFreezoneVideoModels } from "@/features/canvas/hooks/useFreezoneVideoModels";
 import { prefetchFreezoneCameraOptions } from "@/features/canvas/hooks/useFreezoneCameraOptions";
@@ -119,6 +155,7 @@ import {
 import {
   consumeQueuedLocalFreezoneProjections,
   queueLocalFreezoneProjection,
+  refreshRemoteFreezoneCanvas,
   refreshRemoteFreezoneCanvasDelta,
   removeLocalFreezoneProjection,
 } from "@/features/freezone/canvasSyncRuntime";
@@ -1230,10 +1267,6 @@ export function FreezoneShell({
     () => parsePendingStoryOutline(sync.metadata),
     [sync.metadata],
   );
-  const syncRetryRef = useRef(sync.retry);
-  useEffect(() => {
-    syncRetryRef.current = sync.retry;
-  }, [sync.retry]);
   const attachCurrentSelectionToChat = useCallback(() => {
     const state = useCanvasStore.getState();
     const visibleSelected = resolveVisibleSelectedCanvasNodes(state.nodes, state.selectedNodeId);
@@ -1357,7 +1390,9 @@ export function FreezoneShell({
             sync.revision,
             { protectUnsavedLocalEdits: true },
           ).catch(() => {
-            if (!cancelled) syncRetryRef.current();
+            if (!cancelled) void refreshRemoteFreezoneCanvas(projectId, canvasId, {
+              protectUnsavedLocalEdits: true,
+            }).catch(() => undefined);
           });
         }
       } catch {
@@ -2252,7 +2287,8 @@ export function FreezoneShell({
               // 保活到虾集时也算 suspended：Canvas 的 6 处 window/document 键盘
               // 监听（含 capture 阶段）都读这个开关，否则在虾集的输入框里打字会
               // 被画布快捷键截走。
-              suspended={!active || viewMode === "board" || Boolean(htmlTarget) || composeActive}
+              suspended={!active || viewMode === "board" || Boolean(htmlTarget) || composeActive ||
+                sync.status === "conflict" || sync.status === "error" || sync.recoveryBusy}
               assistantActive={active && chatOpen && viewMode === "workflow" && !composeActive}
             />
           )}
@@ -2260,17 +2296,23 @@ export function FreezoneShell({
           {sync.status === "error" && (
             <CanvasErrorOverlay error={sync.error} onRetry={sync.retry} />
           )}
-          {sync.status === "conflict" && (
-            <CanvasConflictOverlay
+          {(sync.status === "conflict" || sync.status === "save-error") && (
+            <CanvasSaveRecovery
+              key={`${projectId}:${canvasId}:${sync.status}`}
+              conflict={sync.status === "conflict"}
+              busy={sync.recoveryBusy}
+              persisted={sync.snapshotPersisted}
               error={sync.error}
-              canvasId={canvasId}
-              onRefresh={sync.retry}
+              onRetrySave={sync.retrySave}
+              onDiscardAndReload={sync.discardAndReload}
               onSaveCopy={async () => {
                 const copyCanvasId = await sync.saveCopy();
+                if (!copyCanvasId) return;
                 setAssetLibraryReloadToken((token) => token + 1);
                 writeUrl({ canvas: copyCanvasId });
               }}
               readConflictSnapshot={sync.readConflictSnapshot}
+              readLegacySnapshot={sync.readLegacySnapshot}
             />
           )}
           <BackupStatusIndicator status={sync.backupStatus} />
@@ -2317,6 +2359,11 @@ export function FreezoneShell({
               collapsed={assetPanelCollapsed}
               onCollapsedChange={setAssetPanelCollapsed}
               currentCanvasId={canvasId}
+              onExportLegacyBackup={async () => {
+                const snapshot = await sync.readLegacySnapshot();
+                if (snapshot) downloadCanvasSnapshot(snapshot);
+                else setToast(t("freezone.canvases.noConflictSnapshot"));
+              }}
               reloadToken={assetLibraryReloadToken}
               onRestoreMainlineDefault={async () => {
                 try {
@@ -2337,17 +2384,23 @@ export function FreezoneShell({
           )}
           {/* 故事板视图：懒挂载 + 保活（对标 liblib，秒切且滚动/筛选状态保留）。 */}
           {!showBlockingLoading && boardMounted && (
-            <AssetBoardView
-              rightInset={`var(${BOARD_CHAT_WIDTH_VAR}, 0px)`}
-              // 必须带上 active：故事板保活用的是 `visibility: visible`
-              // （AssetBoardView.tsx:435），会穿透宿主容器上的 invisible ——
-              // 不接这个开关，故事板视图下切到虾集，它会浮在虾集页面上。
-              // 顺带也停掉它对 canvas store 的订阅和媒体播放（paused={!visible}）。
-              visible={active && viewMode === "board" && !htmlTarget && !composeActive}
-              onLocateNode={handleLocateNode}
-            />
+            <Suspense fallback={null}>
+              <AssetBoardView
+                rightInset={`var(${BOARD_CHAT_WIDTH_VAR}, 0px)`}
+                // 必须带上 active：故事板保活用的是 `visibility: visible`
+                // （AssetBoardView.tsx:435），会穿透宿主容器上的 invisible ——
+                // 不接这个开关，故事板视图下切到虾集，它会浮在虾集页面上。
+                // 顺带也停掉它对 canvas store 的订阅和媒体播放（paused={!visible}）。
+                visible={active && viewMode === "board" && !htmlTarget && !composeActive}
+                onLocateNode={handleLocateNode}
+              />
+            </Suspense>
           )}
-          {htmlTarget && active && <HtmlArtifactEditor key={htmlTarget.artifactId} {...htmlTarget} onClose={() => setHtmlTarget(null)} />}
+          {htmlTarget && active && (
+            <Suspense fallback={null}>
+              <HtmlArtifactEditor key={htmlTarget.artifactId} {...htmlTarget} onClose={() => setHtmlTarget(null)} />
+            </Suspense>
+          )}
           {composeActive && composeNodeId && hasRenderedCanvas && (
             // 页面级工作区：左 Studio、右虾导。右侧留的量就是 dock 实际占的宽度
             // （收起聊天时归零），Studio 因此不会钻到面板底下。
@@ -2355,12 +2408,20 @@ export function FreezoneShell({
               className="absolute inset-y-0 left-0 z-30 overflow-hidden bg-[#0b0b0c]"
               style={{ right: `var(${BOARD_CHAT_WIDTH_VAR}, 0px)` }}
             >
-              <VideoComposeWorkspace
-                projectId={projectId}
-                canvasId={canvasId}
-                nodeId={composeNodeId}
-                onExit={handleExitCompose}
-              />
+              <Suspense
+                fallback={
+                  <div className="flex h-full w-full items-center justify-center bg-[#0b0b0c] text-text-muted">
+                    <div className="h-8 w-8 animate-spin rounded-full border-4 border-accent border-t-transparent" />
+                  </div>
+                }
+              >
+                <VideoComposeWorkspace
+                  projectId={projectId}
+                  canvasId={canvasId}
+                  nodeId={composeNodeId}
+                  onExit={handleExitCompose}
+                />
+              </Suspense>
             </div>
           )}
         </main>
@@ -2391,58 +2452,66 @@ export function FreezoneShell({
       </div>
       <NodeReplaceDragPreview />
       {pushState && (
-        <CommitDialog
-          project={projectId}
-          sourceUrl={pushState.sourceUrl}
-          previewUrl={pushState.previewUrl ?? undefined}
-          sourceLabelOverride={pushState.sourceLabel}
-          mediaType={pushState.mediaType}
-          defaultTarget={pushState.defaultTarget}
-          directorControlBundle={pushState.directorControlBundle}
-          nodeData={pushState.nodeData}
-          getNodeData={() => resolveSubmitNodeData(latestCanvasNodeData(pushState.nodeId), pushState.nodeData)}
-          onClose={() => setPushState(null)}
-          onSuccess={(msg, result, target, nodeDataPatch) => {
-            if (nodeDataPatch) {
-              useCanvasStore.getState().updateNodeData(pushState.nodeId, nodeDataPatch);
-            }
-            refreshCommittedTargetNodes(target, result);
-            invalidateCommittedTargetQueries(target);
-            markCommitCandidatePushed(pushState.nodeId, target, result);
-            setAssetLibraryReloadToken((token) => token + 1);
-            setPushState(null);
-            setToast(msg);
-          }}
-        />
+        <Suspense fallback={null}>
+          <CommitDialog
+            project={projectId}
+            sourceUrl={pushState.sourceUrl}
+            previewUrl={pushState.previewUrl ?? undefined}
+            sourceLabelOverride={pushState.sourceLabel}
+            mediaType={pushState.mediaType}
+            defaultTarget={pushState.defaultTarget}
+            directorControlBundle={pushState.directorControlBundle}
+            nodeData={pushState.nodeData}
+            getNodeData={() => resolveSubmitNodeData(latestCanvasNodeData(pushState.nodeId), pushState.nodeData)}
+            onClose={() => setPushState(null)}
+            onSuccess={(msg, result, target, nodeDataPatch) => {
+              if (nodeDataPatch) {
+                useCanvasStore.getState().updateNodeData(pushState.nodeId, nodeDataPatch);
+              }
+              refreshCommittedTargetNodes(target, result);
+              invalidateCommittedTargetQueries(target);
+              markCommitCandidatePushed(pushState.nodeId, target, result);
+              setAssetLibraryReloadToken((token) => token + 1);
+              setPushState(null);
+              setToast(msg);
+            }}
+          />
+        </Suspense>
       )}
       {createIdentitySource && (
-        <CreateIdentityDialog
-          project={projectId}
-          sourceUrl={createIdentitySource.imageUrl}
-          previewUrl={createIdentitySource.previewUrl ?? undefined}
-          defaultCharacter={presetDefaultCharacter}
-          onClose={() => setCreateIdentitySource(null)}
-          onSuccess={(msg) => {
-            setCreateIdentitySource(null);
-            setToast(msg);
-          }}
-        />
+        <Suspense fallback={null}>
+          <CreateIdentityDialog
+            project={projectId}
+            sourceUrl={createIdentitySource.imageUrl}
+            previewUrl={createIdentitySource.previewUrl ?? undefined}
+            defaultCharacter={presetDefaultCharacter}
+            onClose={() => setCreateIdentitySource(null)}
+            onSuccess={(msg) => {
+              setCreateIdentitySource(null);
+              setToast(msg);
+            }}
+          />
+        </Suspense>
       )}
       {comparePair && (
-        <CompareDialog
-          left={comparePair.left}
-          right={comparePair.right}
-          onClose={() => setComparePair(null)}
-        />
+        <Suspense fallback={null}>
+          <CompareDialog
+            left={comparePair.left}
+            right={comparePair.right}
+            onClose={() => setComparePair(null)}
+          />
+        </Suspense>
       )}
       {maskTarget && (
-        <MaskEditor
-          project={projectId}
-          baseUrl={maskTarget.url}
-          baseLabel={maskTarget.label}
-          onClose={() => setMaskTarget(null)}
-          onResult={handleMaskEditResult}
-        />
+        <Suspense fallback={null}>
+          <MaskEditor
+            project={projectId}
+            baseUrl={maskTarget.url}
+            baseLabel={maskTarget.label}
+            onClose={() => setMaskTarget(null)}
+            onResult={handleMaskEditResult}
+          />
+        </Suspense>
       )}
       {toast && <Toast text={toast} onClose={() => setToast(null)} />}
     </div>
@@ -2974,27 +3043,29 @@ function FreezoneChatDock({
         className={cn("h-full min-h-0 w-full", !active && "hidden")}
         aria-hidden={!active}
       >
-        <SuperChatPanel
-          variant="freezone"
-          freezoneCanvasId={canvasId}
-          freezoneAgentId={agent.id}
-          freezoneComposeNodeId={composeNodeId}
-          connectionEnabled={connectionEnabled}
-          workflowStatusEnabled={active}
-          currentCanvasMetadata={currentCanvasMetadata}
-          currentCanvasSelection={currentCanvasSelection}
-          currentCanvasOntologyContext={currentCanvasOntologyContext}
-          pendingAttachments={active ? pendingAttachments : []}
-          onPendingAttachmentsConsumed={active ? onPendingAttachmentsConsumed : undefined}
-          pendingNodeMentions={active ? pendingNodeMentions : []}
-          onPendingNodeMentionsConsumed={active ? onPendingNodeMentionsConsumed : undefined}
-          pendingExternalSubmit={active ? pendingExternalSubmit : null}
-          onPendingExternalSubmitConsumed={active ? onPendingExternalSubmitConsumed : undefined}
-          onRequestClose={() => onOpenChange(false)}
-          freezoneHeaderActions={agentHeaderActions}
-          onFreezoneUserMessage={(message, timestamp) => handleAgentUserMessage(agent.id, message, timestamp)}
-          onConnectionStateChange={(state) => handleAgentConnectionState(agent.id, state)}
-        />
+        <Suspense fallback={<div className="h-full w-full bg-background" />}>
+          <SuperChatPanel
+            variant="freezone"
+            freezoneCanvasId={canvasId}
+            freezoneAgentId={agent.id}
+            freezoneComposeNodeId={composeNodeId}
+            connectionEnabled={connectionEnabled}
+            workflowStatusEnabled={active}
+            currentCanvasMetadata={currentCanvasMetadata}
+            currentCanvasSelection={currentCanvasSelection}
+            currentCanvasOntologyContext={currentCanvasOntologyContext}
+            pendingAttachments={active ? pendingAttachments : []}
+            onPendingAttachmentsConsumed={active ? onPendingAttachmentsConsumed : undefined}
+            pendingNodeMentions={active ? pendingNodeMentions : []}
+            onPendingNodeMentionsConsumed={active ? onPendingNodeMentionsConsumed : undefined}
+            pendingExternalSubmit={active ? pendingExternalSubmit : null}
+            onPendingExternalSubmitConsumed={active ? onPendingExternalSubmitConsumed : undefined}
+            onRequestClose={() => onOpenChange(false)}
+            freezoneHeaderActions={agentHeaderActions}
+            onFreezoneUserMessage={(message, timestamp) => handleAgentUserMessage(agent.id, message, timestamp)}
+            onConnectionStateChange={(state) => handleAgentConnectionState(agent.id, state)}
+          />
+        </Suspense>
       </div>
     );
   });
@@ -3720,103 +3791,6 @@ function Toast({ text, onClose }: { text: string; onClose: () => void }) {
   );
 }
 
-function CanvasConflictOverlay({
-  error,
-  canvasId,
-  onRefresh,
-  onSaveCopy,
-  readConflictSnapshot,
-}: {
-  error: string | null;
-  canvasId: string;
-  onRefresh: () => void;
-  onSaveCopy: () => Promise<void>;
-  readConflictSnapshot: () => ConflictSnapshot | null;
-}) {
-  const { t } = useTranslation();
-  const [savingCopy, setSavingCopy] = useState(false);
-  const [copyError, setCopyError] = useState<string | null>(null);
-  // Read once on mount so the "下载本地 JSON" button always renders against
-  // the snapshot captured at the moment the 409 fired, even if a later save
-  // would have rewritten it.
-  const snapshot = useMemo(() => readConflictSnapshot(), [readConflictSnapshot]);
-
-  const handleDownload = () => {
-    if (!snapshot) return;
-    const blob = new Blob([JSON.stringify(snapshot, null, 2)], {
-      type: "application/json",
-    });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    const stamp = snapshot.timestamp
-      ? snapshot.timestamp.replace(/[:.]/g, "-")
-      : new Date().toISOString().replace(/[:.]/g, "-");
-    anchor.download = `freezone-${canvasId}-conflict-${stamp}.json`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    document.body.removeChild(anchor);
-    URL.revokeObjectURL(url);
-  };
-
-  return (
-    <div className="absolute inset-0 z-50 bg-bg-dark/60 flex items-center justify-center">
-      <div className="px-4 py-3 rounded-lg bg-surface border border-amber-400/50 text-sm text-amber-100 max-w-md flex flex-col gap-3">
-        <div className="font-medium">{t("freezone.shell.conflict.title")}</div>
-        <div className="text-text-muted">
-          {error ?? t("freezone.shell.conflict.detail")}
-        </div>
-        {snapshot && (
-          <div className="text-[11px] text-text-muted/80">
-            {t("freezone.shell.conflict.snapshotHint")}
-          </div>
-        )}
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={onRefresh}
-            className="px-3 py-1 rounded-md border border-amber-400/40 text-amber-100 hover:bg-amber-400/10 transition-colors"
-          >
-            {t("freezone.shell.conflict.refresh")}
-          </button>
-          <button
-            type="button"
-            disabled={savingCopy || !snapshot}
-            onClick={() => {
-              setSavingCopy(true);
-              setCopyError(null);
-              onSaveCopy()
-                .catch((err) => {
-                  setCopyError(err instanceof Error ? err.message : String(err));
-                })
-                .finally(() => setSavingCopy(false));
-            }}
-            className="px-3 py-1 rounded-md border border-cyan-300/45 bg-cyan-400/18 text-cyan-50 shadow-[0_0_18px_rgba(34,211,238,0.12)] transition-colors hover:border-cyan-200/70 hover:bg-cyan-400/28 disabled:border-white/10 disabled:bg-white/[0.04] disabled:text-white/30 disabled:shadow-none"
-            title={snapshot ? undefined : t("freezone.canvases.noConflictSnapshot")}
-          >
-            {savingCopy ? t("freezone.shell.conflict.savingCopy") : t("freezone.shell.conflict.saveCopy")}
-          </button>
-          {snapshot && (
-            <button
-              type="button"
-              onClick={handleDownload}
-              className="px-3 py-1 rounded-md border border-[var(--ui-border-soft)] text-text hover:bg-bg-dark/50 transition-colors"
-              title={t("freezone.shell.conflict.downloadTitle", { nodes: snapshot.nodes.length, edges: snapshot.edges.length })}
-            >
-              {t("freezone.shell.conflict.download")}
-            </button>
-          )}
-        </div>
-        {copyError && (
-          <div className="text-[11px] text-red-300">
-            {copyError}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
 /**
  * Lightweight indicator for the backend's `backup_status` channel. Only
  * renders for `pending` (still uploading to OSS) and `failed` (local save is
@@ -3896,7 +3870,7 @@ function CanvasErrorOverlay({
   return (
     <div className="absolute inset-0 z-50 flex items-center justify-center bg-bg-dark/45 px-6">
       <div className="flex w-full max-w-2xl flex-col gap-3 rounded-xl border border-red-400/25 bg-red-950/[0.14] px-4 py-3 text-sm shadow-[0_18px_60px_rgba(0,0,0,0.28)] backdrop-blur-xl">
-        <div className="font-medium text-red-200">{t("freezone.shell.syncFailed")}</div>
+        <div className="font-medium text-red-200">{t("freezone.shell.conflict.loadFailedTitle")}</div>
         <div className="max-h-32 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-white/[0.06] bg-black/20 px-3 py-2 text-xs leading-5 text-red-100/75">
           {error}
         </div>

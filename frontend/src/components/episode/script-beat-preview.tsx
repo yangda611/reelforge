@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Check, Film, Loader2, Pencil, Sparkles, Volume2, VolumeX, X } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -74,12 +75,12 @@ const AUDIO_STYLE: Record<string, string> = {
   action: "border-amber-400/20 bg-amber-400/[0.08] text-amber-200",
 };
 
-const ASSET_KIND_LABEL: Record<string, string> = {
-  identity: "角色",
-  scene: "场景",
-  prop: "道具",
-  voice: "音色",
-  first_frame: "首帧",
+const ASSET_KIND_KEY: Record<string, string> = {
+  identity: "episode.scriptBeatPreview.assetKind.identity",
+  scene: "episode.scriptBeatPreview.assetKind.scene",
+  prop: "episode.scriptBeatPreview.assetKind.prop",
+  voice: "episode.scriptBeatPreview.assetKind.voice",
+  first_frame: "episode.scriptBeatPreview.assetKind.first_frame",
 };
 
 function formatSec(value: number | undefined): string {
@@ -149,6 +150,7 @@ export function ScriptBeatPreview({
   onBatchGeneratePrompts,
   className,
 }: ScriptBeatPreviewProps) {
+  const { t } = useTranslation();
   const hasS9Segments = beats.some((b) => resolveSegmentSubshots(b).length > 0);
   const missingPromptCount = hasS9Segments
     ? beats.filter((b) => !hasSegmentVideoPrompt(b)).length
@@ -198,7 +200,9 @@ export function ScriptBeatPreview({
                 )}
                 {labels.batchFillMissingPrompts
                   ? labels.batchFillMissingPrompts(missingPromptCount)
-                  : `补全缺失提示词 (${missingPromptCount})`}
+                  : t("episode.scriptBeatPreview.batchFillMissingPrompts", {
+                      count: missingPromptCount,
+                    })}
               </Button>
             )}
             <Button
@@ -215,8 +219,10 @@ export function ScriptBeatPreview({
                 <Sparkles className="size-3" />
               )}
               {batchPromptsBusy
-                ? (labels.batchGeneratingPrompts ?? "批量更新中...")
-                : (labels.batchRegenPrompts ?? "批量更新视频提示词")}
+                ? (labels.batchGeneratingPrompts ??
+                  t("episode.scriptBeatPreview.batchGeneratingPrompts"))
+                : (labels.batchRegenPrompts ??
+                  t("episode.scriptBeatPreview.batchRegenPrompts"))}
             </Button>
           </div>
         )}
@@ -239,43 +245,60 @@ export function ScriptBeatPreview({
             <div className="rounded-[12px] border border-white/[0.07] bg-[#13141b] p-3">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-foreground">
-                  {labels.durationAssessmentTitle ?? "【时长评估】"}
+                  {labels.durationAssessmentTitle ??
+                    t("episode.scriptBeatPreview.durationAssessmentTitle")}
                 </span>
                 <Badge
                   variant="outline"
                   className="h-5 rounded-full border-emerald-400/25 bg-emerald-400/10 px-2 text-[11px] font-medium text-emerald-300"
                 >
-                  {s9PreviewMeta.duration_assessment.conclusion || "满足约束"}
+                  {s9PreviewMeta.duration_assessment.conclusion ||
+                    t("episode.scriptBeatPreview.constraintSatisfied")}
                 </Badge>
               </div>
               <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs md:grid-cols-4">
                 <div>
-                  <span className="text-muted-foreground/65">语言：</span>
+                  <span className="text-muted-foreground/65">
+                    {t("episode.scriptBeatPreview.languageLabel")}
+                  </span>
                   <span className="text-foreground/90">
-                    {s9PreviewMeta.duration_assessment.language || "普通话"}
+                    {s9PreviewMeta.duration_assessment.language ||
+                      t("episode.scriptBeatPreview.defaultLanguage")}
                   </span>
                 </div>
                 <div>
-                  <span className="text-muted-foreground/65">分段约束：</span>
+                  <span className="text-muted-foreground/65">
+                    {t("episode.scriptBeatPreview.segmentConstraintLabel")}
+                  </span>
                   <span className="text-foreground/90">
                     {s9PreviewMeta.duration_assessment.constraint_summary ||
-                      `单段上限${s9PreviewMeta.max_segment_seconds || 30}秒`}
+                      t("episode.scriptBeatPreview.maxSegmentSeconds", {
+                        seconds: s9PreviewMeta.max_segment_seconds || 30,
+                      })}
                   </span>
                 </div>
                 <div>
-                  <span className="text-muted-foreground/65">大段 / 总长：</span>
+                  <span className="text-muted-foreground/65">
+                    {t("episode.scriptBeatPreview.segmentsTotalLabel")}
+                  </span>
                   <span className="font-mono text-cyan-300">
-                    {s9PreviewMeta.duration_assessment.segment_count || beats.length} 大段 /{" "}
-                    {s9PreviewMeta.duration_assessment.estimated_total_seconds ||
-                      Math.round(totalSeconds)}
-                    秒
+                    {t("episode.scriptBeatPreview.segmentsTotalValue", {
+                      segments: s9PreviewMeta.duration_assessment.segment_count || beats.length,
+                      seconds:
+                        s9PreviewMeta.duration_assessment.estimated_total_seconds ||
+                        Math.round(totalSeconds),
+                    })}
                   </span>
                 </div>
                 <div>
-                  <span className="text-muted-foreground/65">画风 / 比例：</span>
+                  <span className="text-muted-foreground/65">
+                    {t("episode.scriptBeatPreview.styleRatioLabel")}
+                  </span>
                   <span className="text-foreground/90">
-                    {s9PreviewMeta.visual_style_label || s9PreviewMeta.visual_style_id || "默认"} ·{" "}
-                    {s9PreviewMeta.aspect_ratio || "9:16"}
+                    {s9PreviewMeta.visual_style_label ||
+                      s9PreviewMeta.visual_style_id ||
+                      t("episode.scriptBeatPreview.defaultStyle")}{" "}
+                    · {s9PreviewMeta.aspect_ratio || "9:16"}
                   </span>
                 </div>
               </div>
@@ -290,11 +313,15 @@ export function ScriptBeatPreview({
           {s9PreviewMeta?.asset_manifest && s9PreviewMeta.asset_manifest.length > 0 && (
             <div className="rounded-[12px] border border-white/[0.07] bg-[#13141b] p-3">
               <div className="mb-2 text-xs font-semibold text-foreground">
-                {labels.assetManifestTitle ?? "【素材准备清单】"}
+                {labels.assetManifestTitle ??
+                  t("episode.scriptBeatPreview.assetManifestTitle")}
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {s9PreviewMeta.asset_manifest.map((item, idx) => {
-                  const isReady = item.status_label === "已就绪";
+                  const isReady = item.status_label === "已就绪"; // i18n-exempt
+                  const assetKindLabel = ASSET_KIND_KEY[item.asset_kind]
+                    ? t(ASSET_KIND_KEY[item.asset_kind])
+                    : item.asset_kind;
                   return (
                     <span
                       key={`${item.slot_label}-${idx}`}
@@ -302,7 +329,7 @@ export function ScriptBeatPreview({
                     >
                       <span className="font-mono text-cyan-300">{item.slot_label}</span>
                       <span className="text-muted-foreground/70">
-                        ({ASSET_KIND_LABEL[item.asset_kind] ?? item.asset_kind}: {item.name})
+                        ({assetKindLabel}: {item.name})
                       </span>
                       <span
                         className={cn(
@@ -313,8 +340,8 @@ export function ScriptBeatPreview({
                         )}
                       >
                         {isReady
-                          ? (labels.assetReady ?? "已就绪")
-                          : (labels.assetPending ?? "待绑定")}
+                          ? (labels.assetReady ?? t("episode.scriptBeatPreview.assetReady"))
+                          : (labels.assetPending ?? t("episode.scriptBeatPreview.assetPending"))}
                       </span>
                     </span>
                   );
@@ -370,6 +397,7 @@ function S9SegmentPreviewCard({
   ) => void | Promise<void>;
   onRegenerateSegmentPrompt?: (beatNumber: number) => void | Promise<void>;
 }) {
+  const { t } = useTranslation();
   const [editingShotNum, setEditingShotNum] = useState<number | null>(null);
   const [draftShot, setDraftShot] = useState<S9SubShot | null>(null);
 
@@ -381,10 +409,13 @@ function S9SegmentPreviewCard({
     beat.segment_title || meta?.segment_title || "",
   ).trim();
   const segmentHeader = rawSegmentTitle
-    ? rawSegmentTitle.startsWith(`大段${beat.beat_number}`)
+    ? rawSegmentTitle.startsWith(`大段${beat.beat_number}`) // i18n-exempt
       ? rawSegmentTitle
-      : `大段${beat.beat_number} ｜ ${rawSegmentTitle}`
-    : `大段${beat.beat_number}`;
+      : t("episode.scriptBeatPreview.segmentLabelWithTitle", {
+          number: beat.beat_number,
+          title: rawSegmentTitle,
+        })
+    : t("episode.scriptBeatPreview.segmentLabel", { number: beat.beat_number });
 
   const beginEdit = (shot: S9SubShot) => {
     setEditingShotNum(shot.shot_number);
@@ -422,12 +453,16 @@ function S9SegmentPreviewCard({
           <span className="rounded-full bg-[#101118] px-2 py-0.5 text-[11px] text-muted-foreground">
             {labels.shotCountBadge
               ? labels.shotCountBadge(subshots.length)
-              : `${subshots.length} 个分镜`}
+              : t("episode.scriptBeatPreview.shotCountBadge", {
+                  count: subshots.length,
+                })}
           </span>
           <span className="rounded-full bg-[#23334d] px-2.5 py-0.5 font-mono text-[11px] font-medium text-[#5ba0ff]">
             {labels.plannedDurationBadge
               ? labels.plannedDurationBadge(plannedDuration)
-              : `计划段长 ${plannedDuration}秒`}
+              : t("episode.scriptBeatPreview.plannedDurationBadge", {
+                  seconds: plannedDuration,
+                })}
           </span>
           <Badge
             variant="outline"
@@ -439,8 +474,8 @@ function S9SegmentPreviewCard({
             )}
           >
             {promptReady
-              ? (labels.promptReady ?? "提示词已就绪")
-              : (labels.promptPending ?? "提示词待生成")}
+              ? (labels.promptReady ?? t("episode.scriptBeatPreview.promptReady"))
+              : (labels.promptPending ?? t("episode.scriptBeatPreview.promptPending"))}
           </Badge>
         </div>
 
@@ -459,8 +494,8 @@ function S9SegmentPreviewCard({
               <Sparkles className="size-3" />
             )}
             {regenerating
-              ? (labels.syncingPrompt ?? "更新中...")
-              : (labels.syncPrompt ?? "更新视频提示词")}
+              ? (labels.syncingPrompt ?? t("episode.scriptBeatPreview.syncingPrompt"))
+              : (labels.syncPrompt ?? t("episode.scriptBeatPreview.syncPrompt"))}
           </Button>
         )}
       </div>
@@ -475,7 +510,12 @@ function S9SegmentPreviewCard({
         {subshots.map((shot) => {
           const isEditing = editingShotNum === shot.shot_number && draftShot !== null;
           const badgeTone = AUDIO_STYLE[shot.audio_type] ?? AUDIO_STYLE.silence;
-          const shotTitle = shot.label || `大段${beat.beat_number}-分镜${shot.shot_number}`;
+          const shotTitle =
+            shot.label ||
+            t("episode.scriptBeatPreview.shotTitleFallback", {
+              beat: beat.beat_number,
+              shot: shot.shot_number,
+            });
           return (
             <div
               key={shot.shot_number}
@@ -510,7 +550,7 @@ function S9SegmentPreviewCard({
                     className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] text-muted-foreground/75 transition-colors hover:bg-white/[0.06] hover:text-foreground"
                   >
                     <Pencil className="size-3" />
-                    {labels.editShot ?? "编辑"}
+                    {labels.editShot ?? t("episode.scriptBeatPreview.editShot")}
                   </button>
                 )}
               </div>
@@ -519,7 +559,7 @@ function S9SegmentPreviewCard({
                 <div className="mt-2 space-y-2 rounded-[8px] border border-white/[0.08] bg-[#0d0e14] p-2.5">
                   <div className="grid grid-cols-2 gap-2 md:grid-cols-5">
                     <label className="space-y-1 text-[11px] text-muted-foreground">
-                      <span>小标题</span>
+                      <span>{t("episode.scriptBeatPreview.fieldSubTitle")}</span>
                       <Input
                         value={draftShot.title}
                         onChange={(e) =>
@@ -529,7 +569,7 @@ function S9SegmentPreviewCard({
                       />
                     </label>
                     <label className="space-y-1 text-[11px] text-muted-foreground">
-                      <span>计划秒数</span>
+                      <span>{t("episode.scriptBeatPreview.fieldPlannedSeconds")}</span>
                       <Input
                         type="number"
                         step={0.5}
@@ -549,7 +589,7 @@ function S9SegmentPreviewCard({
                       />
                     </label>
                     <label className="space-y-1 text-[11px] text-muted-foreground">
-                      <span>景别</span>
+                      <span>{t("episode.scriptBeatPreview.fieldShotScale")}</span>
                       <Input
                         value={draftShot.shot_scale_movement}
                         onChange={(e) =>
@@ -562,7 +602,7 @@ function S9SegmentPreviewCard({
                       />
                     </label>
                     <label className="space-y-1 text-[11px] text-muted-foreground">
-                      <span>视角</span>
+                      <span>{t("episode.scriptBeatPreview.fieldCameraAngle")}</span>
                       <Input
                         value={draftShot.camera_angle}
                         onChange={(e) =>
@@ -572,7 +612,7 @@ function S9SegmentPreviewCard({
                       />
                     </label>
                     <label className="space-y-1 text-[11px] text-muted-foreground">
-                      <span>运镜</span>
+                      <span>{t("episode.scriptBeatPreview.fieldCameraMotion")}</span>
                       <Input
                         value={draftShot.camera_motion}
                         onChange={(e) =>
@@ -583,7 +623,7 @@ function S9SegmentPreviewCard({
                     </label>
                   </div>
                   <label className="block space-y-1 text-[11px] text-muted-foreground">
-                    <span>分镜内容</span>
+                    <span>{t("episode.scriptBeatPreview.fieldShotContent")}</span>
                     <textarea
                       rows={3}
                       value={draftShot.content}
@@ -594,7 +634,7 @@ function S9SegmentPreviewCard({
                     />
                   </label>
                   <label className="block space-y-1 text-[11px] text-muted-foreground">
-                    <span>台词 / 内心独白（原句保留）</span>
+                    <span>{t("episode.scriptBeatPreview.fieldSpokenText")}</span>
                     <Input
                       value={draftShot.spoken_text}
                       onChange={(e) =>
@@ -613,7 +653,7 @@ function S9SegmentPreviewCard({
                       className="h-7 gap-1 px-2.5 text-xs"
                     >
                       <X className="size-3" />
-                      {labels.cancelEdit ?? "取消"}
+                      {labels.cancelEdit ?? t("episode.scriptBeatPreview.cancelEdit")}
                     </Button>
                     <Button
                       type="button"
@@ -627,7 +667,7 @@ function S9SegmentPreviewCard({
                       ) : (
                         <Check className="size-3" />
                       )}
-                      {labels.saveShot ?? "保存分镜"}
+                      {labels.saveShot ?? t("episode.scriptBeatPreview.saveShot")}
                     </Button>
                   </div>
                 </div>
@@ -635,24 +675,37 @@ function S9SegmentPreviewCard({
                 <div className="mt-1.5 space-y-1.5 text-xs">
                   <div className="flex flex-wrap items-center gap-1.5 text-foreground/82">
                     <span className="font-medium text-muted-foreground/80">
-                      {labels.shotBasicInfoLabel ?? "镜头基础信息："}
+                      {labels.shotBasicInfoLabel ??
+                        t("episode.scriptBeatPreview.shotBasicInfoLabel")}
                     </span>
                     <span className="font-mono text-cyan-300">
-                      计划{formatSec(shot.planned_duration_seconds)}秒
+                      {t("episode.scriptBeatPreview.plannedSecondsShort", {
+                        seconds: formatSec(shot.planned_duration_seconds),
+                      })}
                     </span>
                     <span className="text-muted-foreground/45">｜</span>
-                    <span>{shot.shot_scale_movement || "中景"}</span>
+                    <span>
+                      {shot.shot_scale_movement ||
+                        t("episode.scriptBeatPreview.defaultShotScale")}
+                    </span>
                     <span className="text-muted-foreground/45">｜</span>
-                    <span>{shot.camera_angle || "平视"}</span>
+                    <span>
+                      {shot.camera_angle ||
+                        t("episode.scriptBeatPreview.defaultCameraAngle")}
+                    </span>
                     <span className="text-muted-foreground/45">｜</span>
-                    <span>{shot.camera_motion || "固定机位"}</span>
+                    <span>
+                      {shot.camera_motion ||
+                        t("episode.scriptBeatPreview.defaultCameraMotion")}
+                    </span>
                     <span className="ml-auto font-mono text-[10px] text-muted-foreground/60">
                       {formatSec(shot.start_seconds)}s–{formatSec(shot.end_seconds)}s
                     </span>
                   </div>
                   <div className="leading-relaxed text-foreground/88">
                     <span className="font-medium text-muted-foreground/80">
-                      {labels.shotContentLabel ?? "分镜内容："}
+                      {labels.shotContentLabel ??
+                        t("episode.scriptBeatPreview.shotContentLabel")}
                     </span>
                     {shot.content}
                     {shot.spoken_text && (

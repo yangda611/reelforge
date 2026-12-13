@@ -55,9 +55,9 @@ import {
   skillParameterEntries,
 } from '@/features/canvas/nodes/skillNodeParameters';
 import {
-  ThreeDDirectorDialog,
+  LazyThreeDDirectorDialog as ThreeDDirectorDialog,
   type ThreeDDirectorCaptureMeta,
-} from '@/features/viewer-kit/three-d/ThreeDDirectorDialog';
+} from '@/features/viewer-kit/three-d/LazyThreeDDirectorDialog';
 import type {
   DirectorControlFrameBundle,
   DirectorStageManifest,

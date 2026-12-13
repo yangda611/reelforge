@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
 import { useRouterState } from "@tanstack/react-router";
-import { Suspense, lazy, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { cn } from "@/lib/utils";
 
@@ -35,28 +35,27 @@ function parseProjectLocation(pathname: string): {
  * FreezoneShell 的 active 开关负责（全局快捷键、两条轮询）。
  */
 export function FreezoneCanvasHost() {
-  const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const { project, section } = parseProjectLocation(pathname);
+  const location = useRouterState({ select: (s) => s.resolvedLocation ?? s.location });
+  const { project, section } = parseProjectLocation(location.pathname);
   const isFreezone = section === "freezone";
+  const search = location.search as { canvas?: unknown; compose?: unknown } | undefined;
+  const canvasParam = readSearchId(search?.canvas);
+  const composeParam = readSearchId(search?.compose);
 
   // 只有真的进过虾画才挂载：在虾集里从头到尾没开过画布的用户，不该为它付出
   // 挂载成本，也不该多打那些 canvas 请求。
   // 惰性初值而不是先 null 再由 effect 补：直接把地址栏敲成 /freezone 进来时，
   // 前者首帧就能挂上画布，后者要白等一帧。
-  const [mountedProject, setMountedProject] = useState<string | null>(() =>
-    isFreezone && project ? project : null,
-  );
-  useEffect(() => {
-    if (isFreezone && project) {
-      setMountedProject(project);
-      return;
-    }
-    // 离开项目、或换到另一个项目，就把画布放掉 —— 保活只在单个项目内成立，
-    // 跨项目继续留着既占内存，画的也是上一个项目的东西。
-    if (!project || project !== mountedProject) {
-      setMountedProject(null);
-    }
-  }, [isFreezone, project, mountedProject]);
+  const [retained, setRetained] = useState<{ project: string; canvasParam: string | null } | null>(null);
+  useLayoutEffect(() => {
+    setRetained((current) => {
+      if (project && isFreezone) return { project, canvasParam };
+      return current?.project === project ? current : null;
+    });
+  }, [isFreezone, project, canvasParam]);
+  const mounted = project && isFreezone
+    ? { project, canvasParam }
+    : retained?.project === project ? retained : null;
 
   // 画布不再被卸载，正在播的视频/音频就不会跟着停 —— 切到虾集后会变成看不见的
   // 后台声音。隐藏时统一暂停一次（只暂停、不恢复：切回来是否继续播由用户决定，
@@ -73,7 +72,7 @@ export function FreezoneCanvasHost() {
       });
   }, [isFreezone]);
 
-  if (!mountedProject) return null;
+  if (!mounted) return null;
 
   return (
     <div
@@ -97,13 +96,19 @@ export function FreezoneCanvasHost() {
             —— 最刺眼的是 hasRenderedCanvas 只置不清，新项目 hydrate 期间屏幕上
             还挂着上一个项目的节点。 */}
         <FreezoneCanvasRoot
-          key={mountedProject}
-          project={mountedProject}
+          key={mounted.project}
+          project={mounted.project}
           active={isFreezone}
+          canvasParam={mounted.canvasParam}
+          composeParam={isFreezone ? composeParam : null}
         />
       </Suspense>
     </div>
   );
+}
+
+function readSearchId(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
 }
 
 /** 首次进入虾画、画布 chunk 还在下载时的占位，沿用原路由的加载态。 */

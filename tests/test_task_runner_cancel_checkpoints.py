@@ -13,6 +13,23 @@ class _FakeTaskManager:
     def update_progress_for_project(self, *args, **kwargs):
         self.updates.append((args, kwargs))
 
+    def publish_completed_task_output(
+        self,
+        _ctx,
+        _task_type,
+        _episode,
+        *,
+        task_id,
+        staged: Path,
+        final: Path,
+        result: dict,
+        check_cancel,
+    ) -> bool:
+        _ = (task_id, result)
+        check_cancel()
+        staged.replace(final)
+        return True
+
 
 def _ctx(tmp_path: Path):
     return SimpleNamespace(project_id="proj_cancel", output_dir=tmp_path)
@@ -185,7 +202,10 @@ def test_compose_episode_passes_deadline_timeout_to_ffmpeg(tmp_path, monkeypatch
     def fake_run(cmd, **kwargs):
         timeouts.append(kwargs.get("timeout"))
         if cmd[0] == "ffprobe":
+            if "stream=codec_type" in cmd:
+                return SimpleNamespace(returncode=0, stdout="video\n", stderr="")
             return SimpleNamespace(returncode=0, stdout="", stderr="")
+        Path(cmd[-1]).write_bytes(b"encoded video")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(video, "get_task_manager", lambda: _FakeTaskManager())

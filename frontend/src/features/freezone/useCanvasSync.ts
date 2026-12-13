@@ -4,6 +4,7 @@ import i18next from 'i18next';
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useReactFlow, type Viewport } from "@xyflow/react";
 import { useTranslation } from "react-i18next";
+import { useAuthStore } from "@/stores/auth-store";
 import {
   useCanvasStore,
   type CanvasEdge,
@@ -54,6 +55,7 @@ import {
   subscribeCanvasAutosaveRelease,
 } from "./canvasAutosaveHold";
 import {
+  applyRemoteFreezoneCanvas,
   consumeQueuedLocalFreezoneProjections,
   registerFreezoneCanvasRuntime,
 } from "./canvasSyncRuntime";
@@ -204,8 +206,9 @@ function acquireHydrateFlight(
   project: string,
   canvasId: string,
   reloadKey: number,
+  storageScope: string,
 ): { promise: Promise<FreezoneCanvasPayload>; release: () => void } {
-  const key = hydrateFlightKey(project, canvasId, reloadKey);
+  const key = hydrateFlightKey(storageScope, canvasId, reloadKey);
   let flight = hydrateFlights.get(key);
   if (flight?.settled) {
     const canReuseJustSettledFlight =
@@ -668,7 +671,7 @@ async function writeStoredHistoryAsync(
 }
 
 // "conflict" is from the revision-aware save path (HEAD); kept across merge.
-export type CanvasSyncStatus = "loading" | "ready" | "saving" | "error" | "conflict";
+export type CanvasSyncStatus = "loading" | "ready" | "saving" | "error" | "save-error" | "conflict";
 
 /**
  * Shape of the locally-stashed payload written to `localStorage` on a 409.
@@ -682,20 +685,22 @@ export interface ConflictSnapshot {
   viewport: unknown;
   metadata: Record<string, unknown> | null;
   timestamp: string;
+  requiresResolution?: boolean;
+  minimumRevision?: number;
 }
 
-function conflictStorageKey(canvasId: string): string {
-  return `freezone:conflict:${canvasId}`;
+function conflictStorageKey(scope: string, canvasId: string): string {
+  return `freezone:conflict:${encodeURIComponent(scope)}:${encodeURIComponent(canvasId)}`;
 }
 
-function readConflictSnapshot(canvasId: string): ConflictSnapshot | null {
+function readConflictSnapshot(key: string, canvasId: string): ConflictSnapshot | null {
   try {
-    const raw = localStorage.getItem(conflictStorageKey(canvasId));
+    const raw = localStorage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<ConflictSnapshot> | null;
     if (
       !parsed ||
-      typeof parsed.canvas_id !== "string" ||
+      parsed.canvas_id !== canvasId ||
       !Array.isArray(parsed.nodes) ||
       !Array.isArray(parsed.edges)
     ) {
@@ -708,25 +713,37 @@ function readConflictSnapshot(canvasId: string): ConflictSnapshot | null {
       viewport: parsed.viewport ?? null,
       metadata: (parsed.metadata as Record<string, unknown> | null) ?? null,
       timestamp: typeof parsed.timestamp === "string" ? parsed.timestamp : "",
+      requiresResolution: parsed.requiresResolution === true,
+      minimumRevision: Number.isInteger(parsed.minimumRevision) ? parsed.minimumRevision : undefined,
     };
   } catch {
     return null;
   }
 }
 
-function writeConflictSnapshot(snapshot: ConflictSnapshot): void {
-  safeLocalStorageSet(
-    conflictStorageKey(snapshot.canvas_id),
+function writeConflictSnapshot(key: string, snapshot: ConflictSnapshot): boolean {
+  return safeLocalStorageSet(
+    key,
     JSON.stringify(snapshot),
   );
 }
 
-function clearConflictSnapshot(canvasId: string): void {
+function clearConflictSnapshot(key: string): void {
   try {
-    localStorage.removeItem(conflictStorageKey(canvasId));
+    localStorage.removeItem(key);
   } catch {
     // Best-effort cleanup.
   }
+}
+
+function matchesRemoteCanvas(remote: FreezoneCanvasPayload, project: string, canvasId: string): boolean {
+  return remote != null && Array.isArray(remote.nodes) && Array.isArray(remote.edges) &&
+    remote.nodes.every((node) => node != null && typeof (node as { id?: unknown }).id === "string") &&
+    remote.edges.every((edge) => edge != null && typeof (edge as { id?: unknown }).id === "string") &&
+    (remote.metadata == null || (typeof remote.metadata === "object" && !Array.isArray(remote.metadata))) &&
+    (remote.revision == null || Number.isInteger(remote.revision)) &&
+    (remote.canvas_id == null || remote.canvas_id === canvasId) &&
+    (remote.project_id == null || remote.project_id === project);
 }
 
 export function buildConflictCopyCanvasId(
@@ -776,8 +793,13 @@ interface CanvasSyncResult {
   flush: () => Promise<boolean>;
   /** Re-run the initial hydrate after a load error, without a full reload. */
   retry: () => void;
+  retrySave: () => Promise<boolean>;
+  discardAndReload: () => Promise<void>;
+  recoveryBusy: boolean;
+  snapshotPersisted: boolean;
+  readLegacySnapshot: () => Promise<ConflictSnapshot | null>;
   /** Save current local edits to a new canvas id after a revision conflict. */
-  saveCopy: () => Promise<string>;
+  saveCopy: () => Promise<string | null>;
   /** Rebuild the current mainline preset canvas from the latest project facts. */
   restoreMainlineDefault: (options?: { bestEffort?: boolean }) => Promise<string>;
   /**
@@ -801,6 +823,15 @@ export function useCanvasSync(
   canvasId: string,
 ): CanvasSyncResult {
   const { t } = useTranslation();
+  const username = useAuthStore((state) => state.username);
+  const draftProject = username ? JSON.stringify([username, project]) : project;
+  const snapshotKey = conflictStorageKey(draftProject, canvasId);
+  const recoveryRef = useRef<symbol | null>(null);
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const [snapshotPersisted, setSnapshotPersisted] = useState(false);
+  const snapshotRef = useRef<ConflictSnapshot | null>(null);
+  const retrySubmissionRef = useRef<(() => Promise<boolean>) | null>(null);
+  const replayNextSaveRef = useRef(false);
   const [status, setStatus] = useState<CanvasSyncStatus>("loading");
   const [error, setError] = useState<string | null>(null);
   const [metadata, setMetadata] = useState<Record<string, unknown> | null>(null);
@@ -900,13 +931,13 @@ export function useCanvasSync(
     if (!hydratedRef.current || switchingRef.current) {
       return false;
     }
-    return writeCanvasDraft(project, canvasId, buildDraftInput());
+    return writeCanvasDraft(draftProject, canvasId, buildDraftInput());
   };
   const writeDraftAsyncNow = () => {
     if (!hydratedRef.current || switchingRef.current) {
       return;
     }
-    void writeCanvasDraftAsync(project, canvasId, buildDraftInput());
+    void writeCanvasDraftAsync(draftProject, canvasId, buildDraftInput());
   };
   // Single source of truth for the persisted metadata blob so every save site
   // (draft write, debounced PUT, flush, beforeunload) carries shotMetadata AND
@@ -941,23 +972,34 @@ export function useCanvasSync(
       draftTimerRef.current = null;
     }
     if (hasIndexedDbSupport()) {
-      void clearCanvasDraftAsync(project, canvasId);
+      void clearCanvasDraftAsync(draftProject, canvasId);
     } else {
-      clearCanvasDraft(project, canvasId);
+      clearCanvasDraft(draftProject, canvasId);
     }
   };
 
   // Stash local edits to localStorage so the user can grab them via the
   // conflict overlay's "下载本地 JSON" button even after they refresh.
-  const snapshotConflict = (args: SaveArgs) => {
-    writeConflictSnapshot({
-      canvas_id: args.canvasId,
-      nodes: args.nodes,
-      edges: args.edges,
-      viewport: args.viewport ?? null,
-      metadata: args.metadata ?? null,
+  const captureSnapshot = (): ConflictSnapshot => {
+    const draft = buildDraftInput();
+    return {
+      canvas_id: canvasId,
+      nodes: draft.nodes,
+      edges: draft.edges,
+      viewport: draft.viewport ?? null,
+      metadata: draft.metadata,
       timestamp: new Date().toISOString(),
-    });
+    };
+  };
+  const stashSnapshot = (snapshot: ConflictSnapshot) => {
+    snapshotRef.current = snapshot;
+    setSnapshotPersisted(writeConflictSnapshot(snapshotKey, snapshot));
+  };
+  const clearRecovery = () => {
+    snapshotRef.current = null;
+    setSnapshotPersisted(false);
+    clearConflictSnapshot(snapshotKey);
+    clearDraftTimerAndDraft();
   };
   // Publish the backend's `backup_status` to React state so FreezoneShell
   // can render the pending / failed indicator.
@@ -1005,7 +1047,10 @@ export function useCanvasSync(
       patchUnsupportedRef,
       setStatus: setSyncStatus,
       setError,
-      snapshotConflict,
+      snapshotConflict: (requiresResolution, minimumRevision) => {
+        stashSnapshot({ ...captureSnapshot(), requiresResolution, minimumRevision });
+      },
+      setRetrySubmission: (retry) => { retrySubmissionRef.current = retry; },
       publishBackupStatus,
       publishRevision: setRevision,
       clearDraftAfterSave: () => {
@@ -1019,7 +1064,7 @@ export function useCanvasSync(
         // it. Compare what we sent against what the store holds now — if they
         // differ, the draft is still the only copy of the difference.
         if (sentSignature !== currentDraftSignature()) return;
-        clearDraftTimerAndDraft();
+        clearRecovery();
       },
       markDraftPersisted: (signature) => {
         lastPersistedDraftSignatureRef.current = signature;
@@ -1032,11 +1077,20 @@ export function useCanvasSync(
   // response arriving after this point be recognised as stale.
   const startSaveSession = (): CanvasSaveSession => {
     sessionRef.current?.dispose();
+    retrySubmissionRef.current = null;
+    replayNextSaveRef.current = false;
     canvasGenerationRef.current += 1;
     const session = createCanvasSaveSession({
       canvasKey: `${project}:${canvasId}`,
       generation: canvasGenerationRef.current,
-      runSave: (version, self) => scheduleSave(buildSaveArgs(self, version)),
+      runSave: (version, self) => {
+        if (replayNextSaveRef.current) {
+          replayNextSaveRef.current = false;
+          const replay = retrySubmissionRef.current;
+          if (replay) return replay();
+        }
+        return scheduleSave(buildSaveArgs(self, version));
+      },
     });
     sessionRef.current = session;
     return session;
@@ -1053,7 +1107,7 @@ export function useCanvasSync(
   // just as much as disposing — a request already on the wire must also be
   // barred from writing back into revision/status/draft state that now belongs
   // to whoever mounted next.
-  useEffect(() => {
+  useLayoutEffect(() => {
     return () => {
       canvasGenerationRef.current += 1;
       const session = sessionRef.current;
@@ -1075,7 +1129,7 @@ export function useCanvasSync(
       window.setTimeout(() => {
         if (!hydratedRef.current || switchingRef.current) return;
         writeDraftNow();
-        if (statusRef.current === "conflict" || statusRef.current === "error") {
+        if (statusRef.current === "conflict" || statusRef.current === "error" || statusRef.current === "save-error") {
           return;
         }
         lastSavedViewportRef.current =
@@ -1085,6 +1139,10 @@ export function useCanvasSync(
     };
 
     return registerFreezoneCanvasRuntime(project, canvasId, (remote, merge, options) => {
+      if (!options?.discardUnsavedLocalEdits &&
+          (statusRef.current === "conflict" || statusRef.current === "save-error" || recoveryRef.current)) {
+        return false;
+      }
       const local = useCanvasStore.getState();
       if (options?.protectUnsavedLocalEdits) {
         const shot = useShotMetadataStore.getState().shot;
@@ -1116,14 +1174,7 @@ export function useCanvasSync(
           // user's unsaved work. Fence pending saves and surface the existing
           // recovery flow only for this genuine overlap.
           startSaveSession();
-          writeConflictSnapshot({
-            canvas_id: canvasId,
-            nodes: local.nodes,
-            edges: local.edges,
-            viewport: local.currentViewport,
-            metadata: buildPersistMetadata(shot),
-            timestamp: new Date().toISOString(),
-          });
+          stashSnapshot({ ...captureSnapshot(), requiresResolution: true, minimumRevision: remote.revision ?? undefined });
           setError(
             options.conflictMessage ??
               i18next.t('canvas.story.messages.refreshConflict'),
@@ -1169,7 +1220,13 @@ export function useCanvasSync(
       lastRemoteEdgesRef.current = remoteEdges;
       pendingClientSaveIdRef.current = null;
       pendingClientSaveIdSignatureRef.current = null;
-      clearCanvasDraft(project, canvasId);
+      if (options?.discardUnsavedLocalEdits) {
+        const viewport = isViewport(remote.viewport) ? remote.viewport : DEFAULT_HYDRATE_VIEWPORT;
+        lastSavedViewportRef.current = viewport;
+        setViewportState(viewport);
+        void reactFlow.setViewport(viewport, { duration: 0 });
+        writeStoredViewport(project, canvasId, viewport);
+      }
       const meta = (remote.metadata ?? null) as
         | (Record<string, unknown> & { shotMetadata?: ShotMetadata })
         | null;
@@ -1182,6 +1239,8 @@ export function useCanvasSync(
         .getState()
         .hydrate(meta?.shotMetadata ?? EMPTY_SHOT_METADATA);
       setCanvasData(next.nodes, next.edges);
+      if (options?.discardUnsavedLocalEdits) clearRecovery();
+      else clearDraftTimerAndDraft();
       // A plain remote replacement is persisted in the normalized shape now
       // held by the store. Keep merged local work dirty until its scheduled
       // save lands; treating that merged shape as persisted would weaken the
@@ -1250,7 +1309,7 @@ export function useCanvasSync(
       saveProjectionEditNow();
       return true;
     }, () => revisionRef.current);
-  }, [applyCanvasDataEdit, project, canvasId, setCanvasData]);
+  }, [applyCanvasDataEdit, project, canvasId, draftProject, setCanvasData]);
 
   // ---- 1. Hydrate ---- //
   useLayoutEffect(() => {
@@ -1264,7 +1323,11 @@ export function useCanvasSync(
     // 会直接卡住切页那一帧；挪到空闲期做，它跟本次 hydrate 没有先后依赖。整页只跑一次，
     // 且不随卸载取消 —— 否则「进画布不到两秒就切走」这种最常见的路径永远清理不到。
     schedulePruneOnce();
-    const hydrateFlight = acquireHydrateFlight(project, canvasId, reloadKey);
+    const hydrateFlight = acquireHydrateFlight(project, canvasId, reloadKey, draftProject);
+    snapshotRef.current = readConflictSnapshot(snapshotKey, canvasId);
+    setSnapshotPersisted(snapshotRef.current !== null);
+    recoveryRef.current = null;
+    setRecoveryBusy(false);
     setSyncStatus("loading");
     setError(null);
     lastSignatureRef.current = null;
@@ -1277,7 +1340,7 @@ export function useCanvasSync(
     lastPersistedDraftSignatureRef.current = null;
     hydratedRef.current = false;
     switchingRef.current = true;
-    const hydrateKey = storeKeyOf(project, canvasId);
+    const hydrateKey = storeKeyOf(draftProject, canvasId);
     const hydrateToken = claimHydrate(hydrateKey);
     // Everything queued for the previous canvas is dropped here: the new
     // session owns save scheduling from now on, and the old one can no longer
@@ -1295,7 +1358,7 @@ export function useCanvasSync(
     // 的内容，清掉只会白闪一下。写盘与自动保存全部被 switchingRef 挡住（见
     // decideSaveAction 的 switching 分支），空 store 不会外泄成一次覆盖保存。
     if (
-      storeCanvasKey !== storeKeyOf(project, canvasId) &&
+      storeCanvasKey !== hydrateKey &&
       useCanvasStore.getState().nodes.length > 0
     ) {
       storeCanvasKey = null;
@@ -1314,6 +1377,7 @@ export function useCanvasSync(
       try {
         const remote = await hydrateFlight.promise;
         if (cancelled) return;
+        if (!matchesRemoteCanvas(remote, project, canvasId)) throw new Error(t("freezone.shell.conflict.loadFailedTitle"));
         const remoteRevision =
           typeof remote.revision === "number" ? remote.revision : null;
         revisionRef.current = remoteRevision;
@@ -1330,8 +1394,8 @@ export function useCanvasSync(
         const remoteSignature = canvasDraftSignature(nodes, edges, meta);
         lastPersistedDraftSignatureRef.current = remoteSignature;
         const draft = hasIndexedDbSupport()
-          ? await readCanvasDraftAsync(project, canvasId)
-          : readCanvasDraft(project, canvasId);
+          ? await readCanvasDraftAsync(draftProject, canvasId)
+          : readCanvasDraft(draftProject, canvasId);
         if (cancelled) return;
         const draftDecision = decideHydrateDraft(
           draft,
@@ -1346,7 +1410,8 @@ export function useCanvasSync(
         lastRemoteNodesRef.current = nodes;
         lastRemoteEdgesRef.current = edges;
         lastRemoteMetadataRef.current = meta;
-        if (draftDecision.kind === "draft") {
+        const unresolvedConflict = snapshotRef.current?.requiresResolution === true;
+        if (draftDecision.kind === "draft" && !unresolvedConflict) {
           const draftMeta = draftDecision.draft.metadata as
             | (Record<string, unknown> & { shotMetadata?: ShotMetadata })
             | null;
@@ -1380,31 +1445,34 @@ export function useCanvasSync(
             mutation: draftDecision.draft.mutation,
           });
           clearCanvasSelection();
-          storeCanvasKey = storeKeyOf(project, canvasId);
+          storeCanvasKey = hydrateKey;
           useCanvasStore
             .getState()
             .hydrateViewportBookmarks(draftMeta?.viewportBookmarks);
           // The draft carries its own undo history (hydrateCanvasDraft above),
           // so the separate mirror is redundant here — drop it read-once like
           // the remote branch. The edit-gated write effect re-creates it.
-          clearStoredHistory(project, canvasId);
+          clearStoredHistory(draftProject, canvasId);
           setHydratedCanvasId(canvasId);
           setHydratedProject(project);
           setSyncStatus("ready");
           return;
         }
 
-        if (draftDecision.kind === "conflict") {
-          writeConflictSnapshot({
+        if (draftDecision.kind === "conflict" && (!unresolvedConflict ||
+            Date.parse(snapshotRef.current?.timestamp ?? "") < draftDecision.draft.updatedAt)) {
+          stashSnapshot({
             canvas_id: canvasId,
             nodes: draftDecision.draft.nodes,
             edges: draftDecision.draft.edges,
             viewport: draftDecision.draft.viewport ?? null,
             metadata: draftDecision.draft.metadata ?? null,
             timestamp: new Date(draftDecision.draft.updatedAt).toISOString(),
+            requiresResolution: true,
+            minimumRevision: snapshotRef.current?.minimumRevision,
           });
-        } else if (draft) {
-          clearCanvasDraft(project, canvasId);
+        } else if (draft && !unresolvedConflict) {
+          clearDraftTimerAndDraft();
         }
 
         // Restore the saved camera position so a refresh lands where the user
@@ -1439,7 +1507,7 @@ export function useCanvasSync(
         beginCanvasHydrateBurst();
         setCanvasData(nodes, edges);
         clearCanvasSelection();
-        storeCanvasKey = storeKeyOf(project, canvasId);
+        storeCanvasKey = hydrateKey;
         // Seed the fingerprint from the normalized store state so the first
         // post-hydrate emission (measure/select) is recognized as a no-op.
         const hydrated = useCanvasStore.getState();
@@ -1461,7 +1529,7 @@ export function useCanvasSync(
         scheduleIdle(() => {
           if (!ownsHydrate(hydrateKey, hydrateToken)) return;
           if (cancelled) {
-            clearStoredHistory(project, canvasId);
+            clearStoredHistory(draftProject, canvasId);
             return;
           }
           const applyStoredHistory = (storedHistory: StoredCanvasHistory | null) => {
@@ -1474,13 +1542,13 @@ export function useCanvasSync(
               restoreHistory({ past: storedHistory.past, future: storedHistory.future });
             }
             if (useCanvasStore.getState().userEditsSinceHydrate === 0) {
-              clearStoredHistory(project, canvasId);
+              clearStoredHistory(draftProject, canvasId);
             }
           };
           if (hasIndexedDbSupport()) {
-            void readStoredHistoryAsync(project, canvasId).then(applyStoredHistory);
+            void readStoredHistoryAsync(draftProject, canvasId).then(applyStoredHistory);
           } else {
-            applyStoredHistory(readStoredHistory(project, canvasId));
+            applyStoredHistory(readStoredHistory(draftProject, canvasId));
           }
           const prewarmUrls: string[] = [];
           for (const node of hydrated.nodes) {
@@ -1516,8 +1584,8 @@ export function useCanvasSync(
         switchingRef.current = false;
         setHydratedCanvasId(canvasId);
         setHydratedProject(project);
-        if (draftDecision.kind === "conflict") {
-          setError(draftDecision.message);
+        if (draftDecision.kind === "conflict" || unresolvedConflict || (!draft && snapshotRef.current)) {
+          setError(draftDecision.kind === "conflict" ? draftDecision.message : null);
           setSyncStatus("conflict");
         } else {
           setSyncStatus("ready");
@@ -1546,7 +1614,7 @@ export function useCanvasSync(
     // setCanvasData is a stable Zustand setter; project/canvasId (or a manual
     // retry bumping reloadKey) trigger a fresh hydrate.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project, canvasId, reloadKey]);
+  }, [project, canvasId, draftProject, reloadKey]);
 
   // ---- 1b. Mirror the undo/redo history to localStorage ---- //
   // The in-memory history stacks vanish on refresh; mirror them (per canvas)
@@ -1569,14 +1637,14 @@ export function useCanvasSync(
       }
       if (hasIndexedDbSupport()) {
         void writeStoredHistoryAsync(
-          project,
+          draftProject,
           canvasId,
           canvasContentSignature(state.nodes, state.edges),
           state.history,
         );
       } else {
         writeStoredHistory(
-          project,
+          draftProject,
           canvasId,
           canvasContentSignature(state.nodes, state.edges),
           state.history,
@@ -1603,7 +1671,7 @@ export function useCanvasSync(
         window.clearTimeout(timer);
       }
     };
-  }, [project, canvasId]);
+  }, [canvasId, draftProject]);
 
   // ---- 2. Debounced save on content changes ---- //
   // Save fires when the persisted canvas shape (nodes/edges) or the
@@ -1615,7 +1683,7 @@ export function useCanvasSync(
     const triggerSave = () => {
       if (!hydratedRef.current || switchingRef.current) return;
       scheduleDraftWrite();
-      if (statusRef.current === "conflict" || statusRef.current === "error") {
+      if (statusRef.current === "conflict" || statusRef.current === "error" || statusRef.current === "save-error") {
         return;
       }
       if (debounceTimerRef.current != null) {
@@ -1679,7 +1747,7 @@ export function useCanvasSync(
         window.clearTimeout(debounceTimerRef.current);
       }
     };
-  }, [project, canvasId]);
+  }, [project, canvasId, draftProject]);
 
   // ---- 2b. Persist the camera position (pan/zoom) to localStorage ---- //
   // Pan/zoom never triggers the content PUT above, so we mirror the live
@@ -1751,6 +1819,7 @@ export function useCanvasSync(
       // The network PUT below is only needed when a content edit is still
       // pending; pure pan/zoom is already covered by the localStorage write.
       if (debounceTimerRef.current == null) return;
+      if (statusRef.current !== "ready" || retrySubmissionRef.current || sessionRef.current?.isSaving()) return;
       window.clearTimeout(debounceTimerRef.current);
       debounceTimerRef.current = null;
       // Hydrate has not completed (no remote revision yet) → skip the unload
@@ -1821,54 +1890,104 @@ export function useCanvasSync(
   }, [project, canvasId, metadata]);
 
   const retry = () => {
-    // The user picked "refresh" on the conflict overlay — discard the local
-    // snapshot so a future 409 starts fresh. If they wanted to keep it, they
-    // would have clicked the "下载本地 JSON" button first.
-    clearConflictSnapshot(canvasId);
-    clearCanvasDraft(project, canvasId);
-    setReloadKey((k) => k + 1);
+    if (statusRef.current === "error") setReloadKey((k) => k + 1);
+  };
+  const retrySave = async () => {
+    if (statusRef.current !== "save-error" || recoveryRef.current) return false;
+    const generation = canvasGenerationRef.current;
+    const session = sessionRef.current;
+    if (!session || session.isDisposed()) return false;
+    replayNextSaveRef.current = retrySubmissionRef.current !== null;
+    const retryVersion = session.contentVersion() + 1;
+    setSyncStatus("saving");
+    const saved = await session.requestSave();
+    if (saved && generation === canvasGenerationRef.current && !session.hasUnsavedContentBeyond(retryVersion)) {
+      if (currentDraftSignature() === lastPersistedDraftSignatureRef.current) {
+        clearRecovery();
+      } else if (!isCanvasAutosaveHeld(project)) {
+        return await session.requestSave();
+      }
+    }
+    return saved;
+  };
+  const getRecoverySnapshot = () => {
+    if (statusRef.current !== "conflict" && statusRef.current !== "save-error") return null;
+    if (hydratedRef.current && !switchingRef.current &&
+        currentDraftSignature() !== lastPersistedDraftSignatureRef.current) {
+      return captureSnapshot();
+    }
+    return snapshotRef.current ?? readConflictSnapshot(snapshotKey, canvasId);
+  };
+  const discardAndReload = async () => {
+    if (recoveryRef.current || statusRef.current !== "conflict") return;
+    const generation = canvasGenerationRef.current;
+    const operation = Symbol();
+    recoveryRef.current = operation;
+    setRecoveryBusy(true);
+    try {
+      const remote = await getFreezoneCanvas(project, canvasId);
+      if (generation !== canvasGenerationRef.current) return;
+      const minimum = snapshotRef.current?.minimumRevision;
+      if (!matchesRemoteCanvas(remote, project, canvasId) ||
+          (minimum !== undefined && (remote.revision == null || remote.revision < minimum)) ||
+          !applyRemoteFreezoneCanvas(project, canvasId, remote, undefined, { discardUnsavedLocalEdits: true })) {
+        throw new Error(t("freezone.shell.conflict.reloadFailed"));
+      }
+    } catch {
+      if (recoveryRef.current === operation) {
+        switchingRef.current = false;
+        setError(t("freezone.shell.conflict.reloadFailed"));
+      }
+    } finally {
+      if (recoveryRef.current === operation) {
+        recoveryRef.current = null;
+        setRecoveryBusy(false);
+      }
+    }
   };
   const saveCopy = async () => {
-    const snapshot = readConflictSnapshot(canvasId);
+    const snapshot = getRecoverySnapshot();
     if (!snapshot) {
-      throw new Error("No local conflict snapshot is available to save.");
+      throw new Error(t("freezone.canvases.noConflictSnapshot"));
     }
-    const copyCanvasId = buildConflictCopyCanvasId(canvasId);
-    const shot = useShotMetadataStore.getState().shot;
-    const response = await putFreezoneCanvas(project, copyCanvasId, {
-      ...canvasEnvelopeRef.current,
-      canvas_id: copyCanvasId,
-      revision: undefined,
-      base_revision: undefined,
-      nodes: snapshot.nodes,
-      edges: snapshot.edges,
-      viewport: snapshot.viewport,
-      metadata: buildConflictCopyMetadata({
-        sourceCanvasId: canvasId,
-        metadata: { ...(snapshot.metadata ?? {}), shotMetadata: shot },
-      }),
-      client_save_id: generateClientSaveId(),
-      save_source: "manual_save",
-      allow_empty_overwrite: snapshot.nodes.length === 0,
-    });
-    revisionRef.current = response.revision ?? 1;
-    setRevision(revisionRef.current);
-    setBackupStatus(response.backup_status ?? null);
-    // Conflict copy is its own fresh save attempt; clear any stale pending id.
-    pendingClientSaveIdRef.current = null;
-    pendingClientSaveIdSignatureRef.current = null;
-    // The local edits are now durable in the copy canvas — drop the snapshot.
-    clearConflictSnapshot(canvasId);
-    clearCanvasDraft(project, canvasId);
-    setSyncStatus("ready");
-    setError(null);
-    return copyCanvasId;
+    if (recoveryRef.current) return null;
+    const generation = canvasGenerationRef.current;
+    const operation = Symbol();
+    recoveryRef.current = operation;
+    setRecoveryBusy(true);
+    try {
+      const copyCanvasId = buildConflictCopyCanvasId(canvasId);
+      const response = await putFreezoneCanvas(project, copyCanvasId, {
+        ...canvasEnvelopeRef.current,
+        canvas_id: copyCanvasId,
+        revision: undefined,
+        base_revision: undefined,
+        nodes: snapshot.nodes,
+        edges: snapshot.edges,
+        viewport: snapshot.viewport,
+        metadata: buildConflictCopyMetadata({ sourceCanvasId: canvasId, metadata: snapshot.metadata }),
+        client_save_id: generateClientSaveId(),
+        save_source: "manual_save",
+        allow_empty_overwrite: snapshot.nodes.length === 0,
+      });
+      if (response?.saved !== true) throw new Error(t("common.saveStatus.error"));
+      return generation === canvasGenerationRef.current ? copyCanvasId : null;
+    } finally {
+      if (generation === canvasGenerationRef.current && recoveryRef.current === operation) {
+        recoveryRef.current = null;
+        setRecoveryBusy(false);
+      }
+    }
   };
 
   // Free workflow copies are no longer a separate canvas mode. Keep the
   // metadata envelope pass-through, but do not read/write dedicated fields.
 
   const restoreMainlineDefault = async (options?: { bestEffort?: boolean }) => {
+    if (statusRef.current === "conflict" || statusRef.current === "save-error" || recoveryRef.current) {
+      if (options?.bestEffort) return canvasId;
+      throw new Error(t("freezone.canvasSync.unsavedConflictBeforeSync"));
+    }
     const preset = metadata?.preset as Record<string, unknown> | undefined;
     const request = presetRequestFromMetadata(preset);
     if (!request) {
@@ -1936,10 +2055,28 @@ export function useCanvasSync(
     backupStatus,
     flush,
     retry,
+    retrySave,
+    discardAndReload,
+    recoveryBusy,
+    snapshotPersisted,
     saveCopy,
     restoreMainlineDefault,
-    readConflictSnapshot: () => readConflictSnapshot(canvasId),
-    clearConflictSnapshot: () => clearConflictSnapshot(canvasId),
+    readConflictSnapshot: getRecoverySnapshot,
+    readLegacySnapshot: async () => {
+      const conflict = readConflictSnapshot(`freezone:conflict:${canvasId}`, canvasId);
+      if (conflict) return conflict;
+      if (!username) return null;
+      const legacy = await readCanvasDraftAsync(project, canvasId);
+      return legacy && {
+        canvas_id: canvasId,
+        nodes: legacy.nodes,
+        edges: legacy.edges,
+        metadata: legacy.metadata,
+        viewport: legacy.viewport,
+        timestamp: new Date(legacy.updatedAt).toISOString(),
+      };
+    },
+    clearConflictSnapshot: () => clearConflictSnapshot(snapshotKey),
   };
 }
 
@@ -1986,7 +2123,8 @@ interface SaveArgs {
    * recover them after a 409. Implementation lives in the hook so the keys
    * stay in one place; this is just a hook into the error handler.
    */
-  snapshotConflict?: (args: SaveArgs) => void;
+  snapshotConflict?: (requiresResolution: boolean, minimumRevision?: number) => void;
+  setRetrySubmission?: (retry: (() => Promise<boolean>) | null) => void;
   /**
    * Surface the backend's `backup_status` to the UI when it is something
    * other than the default `"synced"` / `"disabled"`. Used by the
@@ -2006,7 +2144,7 @@ async function scheduleSave(args: SaveArgs): Promise<boolean> {
   // the payload on the wire.
   if (
     args.statusRef.current === "conflict" ||
-    args.statusRef.current === "error"
+    args.statusRef.current === "error" || args.statusRef.current === "save-error"
   ) {
     // A previous save failed terminally. Callers stop autosaving in this state;
     // a save already queued when that happened must not sneak a doomed PUT
@@ -2039,6 +2177,7 @@ async function scheduleSave(args: SaveArgs): Promise<boolean> {
   if (decision.kind === "block") {
     args.pendingClientSaveIdRef.current = null;
     args.pendingClientSaveIdSignatureRef.current = null;
+    args.snapshotConflict?.(true);
     args.setError(args.t("freezone.canvasSync.dangerousEmptyBlocked"));
     args.setStatus("conflict");
     return false;
@@ -2088,6 +2227,7 @@ async function performSave(
   dispatchGeneration: number,
   /** 已经为「外项目媒体引用」自愈过几轮。只允许一轮,见 handleSaveError。 */
   mediaScopeAttempt = 0,
+  frozenSend?: () => Promise<FreezoneCanvasSaveResult>,
 ): Promise<boolean> {
   const payload = buildSavePayload({
     canvasId: args.canvasId,
@@ -2124,8 +2264,9 @@ async function performSave(
   if (countViolation) {
     args.pendingClientSaveIdRef.current = null;
     args.pendingClientSaveIdSignatureRef.current = null;
+    args.snapshotConflict?.(false);
     args.setError(describePayloadViolation(countViolation, args.t));
-    args.setStatus("error");
+    args.setStatus("save-error");
     return false;
   }
   const bodySize = JSON.stringify(payload).length;
@@ -2139,9 +2280,9 @@ async function performSave(
     );
   }
 
-  try {
-    let response: FreezoneCanvasSaveResult;
-    const incrementalPatch =
+  let send = frozenSend;
+  if (!send) {
+    let incrementalPatch =
       !args.patchUnsupportedRef?.current &&
       typeof patchFreezoneCanvas === "function" &&
       args.lastRemoteNodesRef &&
@@ -2160,21 +2301,30 @@ async function performSave(
             decision,
           })
         : null;
-    if (incrementalPatch) {
-      try {
-        response = await patchFreezoneCanvas(args.project, args.canvasId, incrementalPatch);
-      } catch (patchErr) {
-        const patchStatus = statusFromError(patchErr);
-        if (patchStatus === 404 || patchStatus === 405 || patchStatus === 501) {
+    // Freeze the wire bodies before the first attempt. An explicit retry
+    // must replay the same method, baseline and idempotency token.
+    incrementalPatch = incrementalPatch ? structuredClone(incrementalPatch) : null;
+    const full = structuredClone(payload);
+    send = async () => {
+      if (incrementalPatch) {
+        try {
+          return await patchFreezoneCanvas(args.project, args.canvasId, incrementalPatch);
+        } catch (patchErr) {
+          const patchStatus = statusFromError(patchErr);
+          if (patchStatus !== 405 && patchStatus !== 501) throw patchErr;
+          if (args.canvasGenerationRef.current !== dispatchGeneration) throw patchErr;
           if (args.patchUnsupportedRef) args.patchUnsupportedRef.current = true;
-          response = await putFreezoneCanvas(args.project, args.canvasId, payload);
-        } else {
-          throw patchErr;
+          incrementalPatch = null;
         }
       }
-    } else {
-      response = await putFreezoneCanvas(args.project, args.canvasId, payload);
-    }
+      return await putFreezoneCanvas(args.project, args.canvasId, full);
+    };
+  }
+  const replay = send;
+  args.setRetrySubmission?.(() => performSave(args, decision, clientSaveId, 0, dispatchGeneration, mediaScopeAttempt, replay));
+
+  try {
+    const response = await replay();
     if (args.canvasGenerationRef.current !== dispatchGeneration) {
       // The user switched canvases while this PUT was on the wire. The save
       // itself succeeded server-side, but every ref the response would update
@@ -2183,6 +2333,12 @@ async function performSave(
       // make the new canvas's next save PUT a stale base_revision and 409.
       return true;
     }
+    if (response?.saved !== true || !Number.isInteger(response.revision) ||
+        (response.client_save_id != null && response.client_save_id !== clientSaveId) ||
+        (args.revisionRef.current != null && response.revision < args.revisionRef.current)) {
+      throw new Error(args.t("common.saveStatus.error"));
+    }
+    args.setRetrySubmission?.(null);
     consumeSaveResponse(args, response, decision);
     args.setStatus("ready");
     args.setError(null);
@@ -2201,6 +2357,7 @@ async function performSave(
       attempt,
       dispatchGeneration,
       mediaScopeAttempt,
+      replay,
     );
   }
 }
@@ -2269,6 +2426,7 @@ async function handleSaveError(
   attempt: number,
   dispatchGeneration: number,
   mediaScopeAttempt: number,
+  replay: () => Promise<FreezoneCanvasSaveResult>,
 ): Promise<boolean> {
   const { status, body } = saveErrorStatusAndBody(err);
   const fallback = err instanceof Error ? err.message : String(err);
@@ -2286,13 +2444,21 @@ async function handleSaveError(
     args.pendingClientSaveIdRef.current = null;
     args.pendingClientSaveIdSignatureRef.current = null;
   };
+  const reportSaveFailure = (message: string): false => {
+    args.snapshotConflict?.(false);
+    args.setError(message);
+    args.setStatus("save-error");
+    return false;
+  };
 
   switch (outcome.kind) {
     case "conflict": {
       // Optimistic-lock conflict: stash the local edits to localStorage so
       // the user can recover them, then surface the overlay.
       dropPendingId();
-      args.snapshotConflict?.(args);
+      args.setRetrySubmission?.(null);
+      const current = typeof body?.detail === "object" ? body.detail?.current_revision : undefined;
+      args.snapshotConflict?.(true, typeof current === "number" && Number.isInteger(current) ? current : undefined);
       args.setError(outcome.message);
       args.setStatus("conflict");
       return false;
@@ -2301,6 +2467,8 @@ async function handleSaveError(
       // Backend rejected an empty overwrite. Treat as soft conflict so the
       // user refreshes; never auto-retry with an empty payload.
       dropPendingId();
+      args.setRetrySubmission?.(null);
+      args.snapshotConflict?.(true);
       args.setError(outcome.message);
       args.setStatus("conflict");
       return false;
@@ -2323,29 +2491,19 @@ async function handleSaveError(
           clientSaveId,
           attempt + 1,
           dispatchGeneration,
+          mediaScopeAttempt,
+          replay,
         );
       }
       // Retry budget exhausted — surface as a generic error so the user
       // knows the save did not stick.
-      dropPendingId();
-      args.setError(args.t("freezone.canvasSync.lockBusy"));
-      args.setStatus("error");
-      return false;
+      return reportSaveFailure(args.t("freezone.canvasSync.lockBusy"));
     }
     case "ok_with_warning": {
       // 503 canvas_backup_pending: backend persisted locally; OSS backup
       // is in flight. Treat as success; the backupStatus side-channel
       // exposes the "pending" state to the UI.
-      dropPendingId();
-      if (args.clearDraftAfterSave) {
-        args.clearDraftAfterSave();
-      } else {
-        clearCanvasDraft(args.project, args.canvasId);
-      }
-      args.publishBackupStatus?.(outcome.backupStatus);
-      args.setError(null);
-      args.setStatus("ready");
-      return true;
+      return reportSaveFailure(args.t("common.saveStatus.error"));
     }
     case "media_scope": {
       // 后端拦下了本次新引入的外项目媒体引用(静态资源按 URL 里的项目 id 独立鉴权,
@@ -2353,9 +2511,7 @@ async function handleSaveError(
       // 只自愈一轮——第二次还被拒说明拷贝或改写没生效,再转一圈就是死循环。
       if (mediaScopeAttempt > 0) {
         dropPendingId();
-        args.setError(args.t("freezone.canvasSync.mediaScopeMismatch"));
-        args.setStatus("error");
-        return false;
+        return reportSaveFailure(args.t("freezone.canvasSync.mediaScopeMismatch"));
       }
       const repair = await repairForeignMediaRefs({
         refs: outcome.refs,
@@ -2389,9 +2545,7 @@ async function handleSaveError(
       if (repairedNodes === (args.nodes as unknown)) {
         // 一处都没改到(节点已删 / 字段被用户换过 / 路径对不上):重试也一样会被拒。
         dropPendingId();
-        args.setError(args.t("freezone.canvasSync.mediaScopeMismatch"));
-        args.setStatus("error");
-        return false;
+        return reportSaveFailure(args.t("freezone.canvasSync.mediaScopeMismatch"));
       }
       // 载荷变了就必须换 client_save_id:沿用旧的会撞上后端的幂等记录,回 409。
       const retryClientSaveId = generateClientSaveId();
@@ -2411,10 +2565,7 @@ async function handleSaveError(
       // canvas_backup_failed): the data on the server may be inconsistent.
       // Stop autosaving and surface a visible error so the user can take
       // action (delete nodes, contact admin, etc.).
-      dropPendingId();
-      args.setError(outcome.message);
-      args.setStatus("error");
-      return false;
+      return reportSaveFailure(outcome.message);
     }
     case "ok": {
       dropPendingId();
@@ -2426,10 +2577,7 @@ async function handleSaveError(
     }
     case "error":
     default: {
-      dropPendingId();
-      args.setError(outcome.message);
-      args.setStatus("error");
-      return false;
+      return reportSaveFailure(outcome.message);
     }
   }
 }

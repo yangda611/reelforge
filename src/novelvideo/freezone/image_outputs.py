@@ -43,9 +43,11 @@ async def transcode_gif(source: Path, output: Path) -> Path:
         raise ValueError("视频不存在或超过转换大小限制。")
     filters = "fps=12,scale=480:-2:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=3"
     try:
+        from novelvideo.utils.ffmpeg import media_tool_command
+
         return await _convert(
             [
-                "ffmpeg",
+                media_tool_command("ffmpeg"),
                 "-y",
                 "-protocol_whitelist",
                 "file",

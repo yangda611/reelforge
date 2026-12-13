@@ -15,12 +15,13 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -59,6 +60,10 @@ _HEX_COLOR = re.compile(
 )
 
 _BUILD_LOCK = threading.Lock()
+_OWNED_PROCS_LOCK = threading.Lock()
+_OWNED_STUDIO_PROCS: list[subprocess.Popen[bytes]] = []
+_STUDIO_LOG_MAX_BYTES = 5 * 1024 * 1024
+_STUDIO_LOG_BACKUPS = 2
 # Studio 是第三方 Node 进程，只给它运行所需的系统变量；MODEL_API_KEY、DSN、
 # 会话密钥等 API 环境一律不继承。
 _STUDIO_ENV_PASSTHROUGH = (
@@ -637,12 +642,34 @@ def _runtime_installed() -> bool:
     ).is_file()
 
 
+def _rotate_log_if_needed(
+    log_path: Path,
+    *,
+    max_bytes: int = _STUDIO_LOG_MAX_BYTES,
+    backups: int = _STUDIO_LOG_BACKUPS,
+) -> None:
+    try:
+        if not log_path.exists() or log_path.stat().st_size < max_bytes:
+            return
+    except OSError:
+        return
+    for index in range(backups, 0, -1):
+        src = log_path if index == 1 else log_path.with_name(f"{log_path.name}.{index - 1}")
+        dst = log_path.with_name(f"{log_path.name}.{index}")
+        if src.exists():
+            with suppress(OSError):
+                os.replace(src, dst)
+
+
 def _log_tail(limit: int = 4000) -> str:
+    from novelvideo.utils.error_redaction import redact_sensitive_text
+
     try:
         with _log_file().open("rb") as handle:
             handle.seek(0, os.SEEK_END)
             handle.seek(max(0, handle.tell() - limit))
-            return handle.read().decode("utf-8", "replace")
+            raw = handle.read().decode("utf-8", "replace")
+            return redact_sensitive_text(raw)
     except OSError:
         return ""
 
@@ -665,12 +692,91 @@ def _studio_env(port: int, key: str, ready: Path) -> dict[str, str]:
 
 
 def _stop_process(proc: subprocess.Popen[bytes]) -> None:
-    proc.terminate()
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            proc.terminate()
+            proc.wait(timeout=3)
+            return
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=5,
+            )
+        except Exception:
+            with suppress(Exception):
+                proc.kill()
+        with suppress(Exception):
+            proc.wait(timeout=2)
+        return
+
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    except Exception:
+        with suppress(Exception):
+            proc.terminate()
     try:
         proc.wait(timeout=5)
+        return
     except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait(timeout=5)
+        pass
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except ProcessLookupError:
+        return
+    except Exception:
+        with suppress(Exception):
+            proc.kill()
+    with suppress(Exception):
+        proc.wait(timeout=2)
+
+
+def _register_owned_studio_proc(proc: subprocess.Popen[bytes]) -> None:
+    with _OWNED_PROCS_LOCK:
+        _OWNED_STUDIO_PROCS[:] = [p for p in _OWNED_STUDIO_PROCS if p.poll() is None]
+        _OWNED_STUDIO_PROCS.append(proc)
+
+
+def shutdown_owned_studio_sync() -> int:
+    """Terminate only OpenFilm Studio process trees spawned by this app process.
+
+    External Studio instances (configured via ``SUPERTALE_OPENFILM_STUDIO_ORIGIN``
+    or launched by another process) are never touched.
+    """
+    with _OWNED_PROCS_LOCK:
+        procs = list(_OWNED_STUDIO_PROCS)
+        _OWNED_STUDIO_PROCS.clear()
+
+    if not procs:
+        return 0
+
+    stopped = 0
+    owned_pids: set[int] = set()
+    for proc in procs:
+        owned_pids.add(proc.pid)
+        if proc.poll() is None:
+            _stop_process(proc)
+            stopped += 1
+
+    state_file = _state_file()
+    state = _read_manifest(state_file)
+    if state is not None and (
+        state.get("pid") in owned_pids or state.get("owner_pid") == os.getpid()
+    ):
+        with suppress(OSError):
+            state_file.unlink(missing_ok=True)
+    return stopped
+
+
+async def shutdown_owned_studio() -> int:
+    """Async wrapper for tearing down owned OpenFilm Studio process trees."""
+    return await asyncio.to_thread(shutdown_owned_studio_sync)
 
 
 def _spawn_studio() -> dict[str, Any]:
@@ -696,7 +802,18 @@ def _spawn_studio() -> dict[str, Any]:
 
     _studio_home().mkdir(parents=True, exist_ok=True)
     log_path = _log_file()
+    _rotate_log_if_needed(log_path)
     log_path.touch(mode=0o600, exist_ok=True)
+    popen_kwargs: dict[str, Any] = {
+        "cwd": str(_repo_root()),
+        "env": env,
+        "stdin": subprocess.DEVNULL,
+    }
+    if os.name != "nt":
+        popen_kwargs["start_new_session"] = True
+    elif hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
+        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+
     with log_path.open("ab", buffering=0) as log:
         log.write(
             f"\n[{datetime.now(timezone.utc).isoformat()}] starting Studio on {port}\n".encode()
@@ -704,11 +821,9 @@ def _spawn_studio() -> dict[str, Any]:
         try:
             proc = subprocess.Popen(
                 [node, str(runner)],
-                cwd=str(_repo_root()),
-                env=env,
                 stdout=log,
                 stderr=log,
-                stdin=subprocess.DEVNULL,
+                **popen_kwargs,
             )
         except OSError as exc:
             raise StudioError(f"could not start OpenFilm Studio: {exc}", 503) from exc
@@ -726,8 +841,10 @@ def _spawn_studio() -> dict[str, Any]:
                 and isinstance(said.get("origin"), str)
                 and isinstance(said.get("filmOrigin"), str)
             ):
+                _register_owned_studio_proc(proc)
                 state = {
                     "pid": proc.pid,
+                    "owner_pid": os.getpid(),
                     "origin": said["origin"],
                     "film_origin": said["filmOrigin"],
                     "port": said.get("port", port),
@@ -1510,7 +1627,7 @@ async def export_studio_film(
             except OSError:
                 shutil.copyfile(rendered, output_path)
             return output_path
-        if time.monotonic() > deadline:
+        if time.monotonic() >= deadline:
             await _studio_request(
                 state, "DELETE", _project_api(project_id, f"exports/{job_id}")
             )

@@ -1,34 +1,78 @@
-# DramaClaw with the BrainClaw evidence plane wired.
+# ReelForge API with the BrainClaw evidence plane wired (optional standalone harness).
+#
+# Supported scope:
+# - Specialized single-service API harness for BrainClaw evidence-plane testing and
+#   verification. Standard CE self-hosting (API + Web UI) should use
+#   `docker-compose.yml` or `docker-compose.release.yml`.
+# - Host port defaults to loopback (`127.0.0.1:8780 -> container :8780`). Do not
+#   expose beyond loopback without a trusted authentication, TLS, and network boundary.
+# - When forwarding worker traffic to an external BrainClaw-paired gateway, set
+#   `NEWAPI_BASE_URL` in `.env` or the shell environment before starting.
 #
 # Trusted collection needs no shared signing keys. It is accepted only when an
 # administrator explicitly selects trusted mode on the paired Claymore channel;
 # channels default to off and verified channels reject the unsigned t1 envelope.
-# DramaClaw creates one local, persistent grouping key under its state directory
-# to keep raw project and trajectory ids private; it never leaves this container.
+# ReelForge creates one local, persistent grouping key under `/data/state` to keep
+# raw project and trajectory ids private; it never leaves this container.
 #
-# The image must carry the Hermes fork. The default install spec in the
-# Dockerfile pulls hermes-agent from PyPI, which keeps the same version string
-# and drops every `_meta` extension at runtime: no per-turn credential, no
-# capability, no evidence, and a turn that still answers. `deploy/verify_hermes_fork.py`
-# fails the build rather than shipping that.
+# The root Dockerfile always builds the ReelForge Hermes fork via `HERMES_REPO`,
+# `HERMES_REF`, and optional `HERMES_EXPECTED_SHA`, and fails the build via
+# `deploy/verify_hermes_fork.py` if `_meta` credential/capability support is missing.
 services:
   dramaclaw:
     build:
       context: .
       dockerfile: Dockerfile
       args:
-        HERMES_INSTALL_SPEC: ${HERMES_INSTALL_SPEC:?point this at the fork, e.g. git+https://github.com/dramaclaw/hermes-agent@<sha>#egg=hermes-agent[acp]}
-    image: ${DRAMACLAW_IMAGE:-dramaclaw/dramaclaw:brainclaw-evidence}
-    restart: always
+        DEBIAN_APT_MIRROR: "${DEBIAN_APT_MIRROR:-}"
+        UV_DEFAULT_INDEX: "${UV_DEFAULT_INDEX:-}"
+        UV_HTTP_TIMEOUT: "${UV_HTTP_TIMEOUT:-300}"
+        HERMES_REPO: "${HERMES_REPO:-https://github.com/dramaclaw/hermes-agent.git}"
+        HERMES_REF: "${HERMES_REF:-brainclaw/evidence-plane}"
+        HERMES_EXPECTED_SHA: "${HERMES_EXPECTED_SHA:-}"
+    image: "${DRAMACLAW_IMAGE:-reelforge-local/api:brainclaw-evidence}"
+    restart: unless-stopped
+    stop_grace_period: 35s
+    env_file:
+      - path: .env
+        required: false
     ports:
-      - "${DRAMACLAW_BIND_ADDRESS:-127.0.0.1}:${DRAMACLAW_PORT:-8000}:8000"
+      - target: 8780
+        published: "${DRAMACLAW_PORT:-${ST_API_PORT:-8780}}"
+        host_ip: "${DRAMACLAW_BIND_ADDRESS:-${REELFORGE_BIND_ADDRESS:-127.0.0.1}}"
     volumes:
-      - ${DRAMACLAW_DATA_DIR:-./data}:/data
+      - "${DRAMACLAW_DATA_DIR:-./data}:/data"
     environment:
+      ST_EDITION: ce
+      ST_CONTROL_PLANE_DSN: ""
+      ST_REDIS_URL: ""
+      ST_CELERY_BROKER_URL: ""
+      ST_CELERY_RESULT_BACKEND: ""
+      NOVELVIDEO_DATA_ROOT: /data
+      NOVELVIDEO_OUTPUT_DIR: /data/output
+      NOVELVIDEO_STATE_DIR: /data/state
+      NOVELVIDEO_RUNTIME_DIR: /data/runtime
+      NOVELVIDEO_API_HOST: "0.0.0.0"
+      NOVELVIDEO_API_PORT: "8780"
+      DRAMACLAW_CHAT_BACKEND: "${DRAMACLAW_CHAT_BACKEND:-hermes}"
+      HERMES_CLI_PATH: /usr/local/bin/hermes
+      SUPERTALE_ALLOW_UNSANDBOXED: "1"
+      SUPERTALE_OPENFILM_STUDIO_ENABLED: "0"
       # Optional override. By default the key is generated once under /data/state.
-      - BRAINCLAW_CONTROL_CONTEXT_GROUPING_KEY_EPOCH=${BRAINCLAW_CONTROL_CONTEXT_GROUPING_KEY_EPOCH:-1}
-      # Where the workers send model traffic. Also the only host they may reach:
-      # under the per-turn latch a request to anything else is refused before it
-      # is sent, since an unauthenticated call still carries the prompt away.
-      - NEWAPI_BASE_URL=${NEWAPI_BASE_URL:?set the gateway origin}
-      - TZ=${TZ:-Asia/Singapore}
+      BRAINCLAW_CONTROL_CONTEXT_GROUPING_KEY_EPOCH: "${BRAINCLAW_CONTROL_CONTEXT_GROUPING_KEY_EPOCH:-1}"
+      # Gateway origin for BrainClaw evidence-plane routing (set in .env when running against a gateway).
+      NEWAPI_BASE_URL: "${NEWAPI_BASE_URL:-}"
+      NEWAPI_PROVISIONER_ENABLED: "${NEWAPI_PROVISIONER_ENABLED:-false}"
+      TZ: "${TZ:-Asia/Singapore}"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8780/api/v1/config', timeout=2).status == 200 else 1)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

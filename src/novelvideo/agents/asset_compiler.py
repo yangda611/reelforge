@@ -16,6 +16,7 @@ from novelvideo.config import (
     get_newapi_structured_output_model_settings,
     get_newapi_text_pydantic_model,
 )
+from novelvideo.i18n_message import lmsg
 from novelvideo.model_gateway_runtime import model_gateway_output_retries
 from novelvideo.models import (
     NovelProp,
@@ -750,8 +751,11 @@ class AssetCompiler:
                 )
                 if not scene_menu:
                     log(
-                        "[AssetCompiler] 当前场次头未能匹配或生成基础场景，"
-                        "已回退为正文语义场景规划；项目类型仍保持精品剧。"
+                        lmsg(
+                            "tasks.log.assetCompiler.fallbackNarrativeScenes",
+                            "[AssetCompiler] 当前场次头未能匹配或生成基础场景，"
+                            "已回退为正文语义场景规划；项目类型仍保持精品剧。",
+                        )
                     )
                     report(0.2, "从正文语义规划场景资产...")
                     scene_menu, pending_scenes = await self._compile_narrated_scenes(
@@ -1013,7 +1017,14 @@ class AssetCompiler:
         update_scene = getattr(self.store, "update_scene", None)
         if callable(update_scene):
             await update_scene(matched.name, aliases=updated_aliases)
-        log(f"  AI复用基础场景并补充别名: {matched.name} (+{', '.join(candidate_aliases)})")
+        log(
+            lmsg(
+                "tasks.log.assetCompiler.reuseBaseSceneAliases",
+                f"  AI复用基础场景并补充别名: {matched.name} (+{', '.join(candidate_aliases)})",
+                name=matched.name,
+                aliases=", ".join(candidate_aliases),
+            )
+        )
 
     async def _find_existing_base_scene_by_name_or_alias(
         self,
@@ -1092,13 +1103,25 @@ class AssetCompiler:
                     log,
                 )
                 if not existing:
-                    log(f"  跳过缺失基础场景: {location}（AI校对未创建或未复用）")
+                    log(
+                        lmsg(
+                            "tasks.log.assetCompiler.skipMissingBaseScene",
+                            f"  跳过缺失基础场景: {location}（AI校对未创建或未复用）",
+                            location=location,
+                        )
+                    )
                     continue
                 if is_new:
                     pending_scenes.append(existing)
                     pending_scene_map[location] = existing
                     pending_scene_map[existing.name] = existing
-                    log(f"  兜底补建基础场景: {existing.name}")
+                    log(
+                        lmsg(
+                            "tasks.log.assetCompiler.fallbackCreateBaseScene",
+                            f"  兜底补建基础场景: {existing.name}",
+                            name=existing.name,
+                        )
+                    )
             elif existing.name not in pending_scene_map:
                 existing = await self._enrich_scene_prompt_from_block(
                     existing,

@@ -104,9 +104,9 @@ async def test_seedance2_upload_file_and_config_prepare_run_in_voice_worker(
             helper_threads.append(threading.get_ident())
         return real_write(path, content)
 
-    def tracking_parse(value):
+    def tracking_parse(value, *args, **kwargs):
         helper_threads.append(threading.get_ident())
-        return real_parse(value)
+        return real_parse(value, *args, **kwargs)
 
     def tracking_dump(value):
         helper_threads.append(threading.get_ident())
@@ -172,9 +172,9 @@ async def test_seedance2_trim_read_publish_and_config_prepare_run_in_voice_worke
 
         return tracking
 
-    def tracking_parse(value):
+    def tracking_parse(value, *args, **kwargs):
         helper_threads.append(threading.get_ident())
-        return real_parse(value)
+        return real_parse(value, *args, **kwargs)
 
     def tracking_dump(value):
         helper_threads.append(threading.get_ident())
@@ -437,10 +437,10 @@ async def test_seedance2_panel_mutations_wait_for_media_and_preserve_both_change
             release_write.wait(timeout=3)
         return real_write(path, content)
 
-    def tracking_parse(value):
+    def tracking_parse(value, *args, **kwargs):
         if write_started.is_set() and not release_write.is_set():
             mutation_parse_started.set()
-        return real_parse(value)
+        return real_parse(value, *args, **kwargs)
 
     monkeypatch.setattr(Path, "write_bytes", blocking_write)
     monkeypatch.setattr(panel_service, "parse_seedance2_config", tracking_parse)
@@ -596,9 +596,9 @@ async def test_seedance2_panel_mutation_parse_and_dump_run_in_voice_worker(
     real_parse = panel_service.parse_seedance2_config
     real_dump = panel_service.dump_seedance2_config
 
-    def tracking_parse(value):
+    def tracking_parse(value, *args, **kwargs):
         helper_threads.append(threading.get_ident())
-        return real_parse(value)
+        return real_parse(value, *args, **kwargs)
 
     def tracking_dump(value):
         helper_threads.append(threading.get_ident())

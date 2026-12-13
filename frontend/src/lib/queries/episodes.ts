@@ -38,10 +38,16 @@ export interface EpisodeUpdatePayload {
 export function useEpisodes(project: string) {
   return useQuery({
     queryKey: queryKeys.episodes(project),
-    queryFn: ({ signal }) =>
-      api
+    queryFn: async ({ signal }) => {
+      const response = await api
         .get(p`api/v1/projects/${project}/episodes`, { signal })
-        .json<OkResponse<Episode[]>>(),
+        .json<OkResponse<Episode[]>>();
+      if (response?.ok !== true || !Array.isArray(response.data) ||
+          !response.data.every((episode) => Number.isInteger(episode?.number))) {
+        throw new Error("Invalid episode list response");
+      }
+      return response;
+    },
     enabled: !!project,
   });
 }
@@ -49,10 +55,16 @@ export function useEpisodes(project: string) {
 export function usePipelineStatus(project: string) {
   return useQuery({
     queryKey: queryKeys.pipelineStatus(project),
-    queryFn: ({ signal }) =>
-      api
+    queryFn: async ({ signal }) => {
+      const response = await api
         .get(p`api/v1/projects/${project}/pipeline/status`, { signal })
-        .json<OkResponse<PipelineStatus>>(),
+        .json<OkResponse<PipelineStatus>>();
+      if (response?.ok !== true || typeof response.data?.next_step !== "string" ||
+          (response.data.current_episode !== null && !Number.isInteger(response.data.current_episode))) {
+        throw new Error("Invalid pipeline status response");
+      }
+      return response;
+    },
     enabled: !!project,
   });
 }
@@ -135,11 +147,16 @@ export function useUpdateEpisode(project: string) {
           json: data,
         })
         .json<OkResponse<Episode>>(),
-    onSuccess: (_res, variables) => {
+    onSuccess: async (res, variables) => {
+      if (res.ok !== true) return;
       queryClient.invalidateQueries({ queryKey: queryKeys.episodes(project) });
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.episodeDetail(project, variables.episodeNum),
-      });
+      const detailKey = queryKeys.episodeDetail(project, variables.episodeNum);
+      if ("beat_source_text" in variables.data && res.data?.number === variables.episodeNum) {
+        await queryClient.cancelQueries({ queryKey: detailKey, exact: true });
+        queryClient.setQueryData(detailKey, res);
+      } else {
+        void queryClient.invalidateQueries({ queryKey: detailKey });
+      }
       if ("beat_source_text" in variables.data) {
         queryClient.invalidateQueries({
           queryKey: queryKeys.script(project, variables.episodeNum),

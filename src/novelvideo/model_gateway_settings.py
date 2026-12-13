@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from novelvideo.i18n_message import lmsg, message_text
 from novelvideo.media_model_request_schema import MEDIA_MODEL_CATALOG_TYPES
 from novelvideo.official_defaults import (
     DEFAULT_COGNEE_EMBEDDING_DIM,
@@ -2486,13 +2487,32 @@ def probe_model_gateway(
     """
     import httpx
 
+    def _probe_result(
+        status: str,
+        resolved_model: str | None,
+        code: str,
+        text: str,
+        **params: Any,
+    ) -> dict[str, Any]:
+        msg = lmsg(code, text, **params)
+        result: dict[str, Any] = {
+            "status": status,
+            "model": resolved_model,
+            "message": message_text(msg),
+            "message_code": msg.code,
+        }
+        if msg.params:
+            result["message_params"] = dict(msg.params)
+        return result
+
     base = normalize_relay_base_url(base_url)
     if not base or not normalize_api_key(api_key):
-        return {
-            "status": "unconfigured",
-            "model": None,
-            "message": "未配置模型网关，请先在设置中配置网关",
-        }
+        return _probe_result(
+            "unconfigured",
+            None,
+            "settings.gateway.probe.unconfigured",
+            "未配置模型网关，请先在设置中配置网关",
+        )
     probe_url = f"{base}/models"
     try:
         with build_httpx_client(timeout=timeout_seconds, proxy_mode=proxy_mode) as client:
@@ -2501,55 +2521,69 @@ def probe_model_gateway(
                 headers={"Authorization": f"Bearer {api_key}"},
             )
     except httpx.TimeoutException:
-        return {
-            "status": "unreachable",
-            "model": None,
-            "message": f"连接网关超时（{base}），请检查网络与地址",
-        }
+        return _probe_result(
+            "unreachable",
+            None,
+            "settings.gateway.probe.timeout",
+            f"连接网关超时（{base}），请检查网络与地址",
+            base=base,
+        )
     except httpx.HTTPError as exc:
         detail = format_transport_error(exc, url=probe_url, proxy_mode=proxy_mode)
-        return {
-            "status": "unreachable",
-            "model": None,
-            "message": f"无法连接网关（{base}）：{detail}",
-        }
+        return _probe_result(
+            "unreachable",
+            None,
+            "settings.gateway.probe.unreachable",
+            f"无法连接网关（{base}）：{detail}",
+            base=base,
+            detail=detail,
+        )
     except Exception as exc:
         # Client construction itself can fail (e.g. httpx.InvalidURL from a
         # malformed proxy env). The probe never raises: any such failure is
         # "unreachable" with the reason attached.
         detail = format_transport_error(exc, url=probe_url, proxy_mode=proxy_mode)
-        return {
-            "status": "unreachable",
-            "model": None,
-            "message": f"无法连接网关（{base}）：{detail}",
-        }
+        return _probe_result(
+            "unreachable",
+            None,
+            "settings.gateway.probe.unreachable",
+            f"无法连接网关（{base}）：{detail}",
+            base=base,
+            detail=detail,
+        )
     if response.status_code in (401, 403):
-        return {
-            "status": "auth_invalid",
-            "model": None,
-            "message": f"网关 Key 已失效（{response.status_code}），请在设置中更换 Key",
-        }
+        return _probe_result(
+            "auth_invalid",
+            None,
+            "settings.gateway.probe.authInvalid",
+            f"网关 Key 已失效（{response.status_code}），请在设置中更换 Key",
+            statusCode=response.status_code,
+        )
     if response.status_code >= 400:
-        return {
-            "status": "unreachable",
-            "model": None,
-            "message": f"网关返回错误（{response.status_code}），请检查地址与密钥",
-        }
+        return _probe_result(
+            "unreachable",
+            None,
+            "settings.gateway.probe.httpError",
+            f"网关返回错误（{response.status_code}），请检查地址与密钥",
+            statusCode=response.status_code,
+        )
     try:
         payload = response.json()
     except ValueError:
-        return {
-            "status": "unreachable",
-            "model": None,
-            "message": "网关返回的不是有效的模型列表",
-        }
+        return _probe_result(
+            "unreachable",
+            None,
+            "settings.gateway.probe.invalidPayload",
+            "网关返回的不是有效的模型列表",
+        )
     data = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(data, list):
-        return {
-            "status": "unreachable",
-            "model": None,
-            "message": "网关返回的不是有效的模型列表",
-        }
+        return _probe_result(
+            "unreachable",
+            None,
+            "settings.gateway.probe.invalidPayload",
+            "网关返回的不是有效的模型列表",
+        )
     models = [
         str(item.get("id", "")).strip()
         for item in data
@@ -2557,16 +2591,19 @@ def probe_model_gateway(
     ]
     resolved = str(model or "").strip() or pick_gateway_text_model(models)
     if not resolved:
-        return {
-            "status": "ok",
-            "model": None,
-            "message": "网关连接正常，但该网关没有可用的文字模型",
-        }
-    return {
-        "status": "ok",
-        "model": resolved,
-        "message": f"网关连接正常，文本模型为 {resolved}",
-    }
+        return _probe_result(
+            "ok",
+            None,
+            "settings.gateway.probe.noTextModel",
+            "网关连接正常，但该网关没有可用的文字模型",
+        )
+    return _probe_result(
+        "ok",
+        resolved,
+        "settings.gateway.probe.ok",
+        f"网关连接正常，文本模型为 {resolved}",
+        model=resolved,
+    )
 
 
 # P1-7: media-type hints for classifying a third-party gateway's /v1/models

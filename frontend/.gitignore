@@ -15,7 +15,11 @@ dist-ssr
 .tanstack/
 
 # Environment
-.env
+.env*
+*.env
+*.env.*
+!.env.example
+!.env.ce
 
 # Editor directories and files
 .vscode/*

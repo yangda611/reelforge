@@ -317,6 +317,7 @@ async def test_get_episode_detail_returns_nicegui_fields(tmp_path, monkeypatch):
                 "marker_color": "",
             }
         ],
+        "s9_preview_meta": {},
     }
 
 

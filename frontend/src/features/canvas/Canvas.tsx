@@ -2,6 +2,8 @@
 // Copyright (c) 2026 ClaymoreLab
 import { canAddStoryGroups, isStoryGroup } from './domain/storyGroupLimit';
 import {
+  Suspense,
+  lazy,
   useState,
   useCallback,
   useEffect,
@@ -171,11 +173,31 @@ import {
   type SnapAlignDragSession,
 } from './snap-align/resolveSnapAlignDrag';
 import { computeAutoLayout } from './application/autoLayout';
-import { StoryPlayerOverlay } from '@/components/canvas/StoryPlayerOverlay';
-import { StoryGroupToolbar } from './ui/StoryGroupToolbar';
-import { StoryVariablesPanel } from '@/components/canvas/StoryVariablesPanel';
-import { StoryLintPanel } from '@/components/canvas/StoryLintPanel';
-import { StoryTreePanel } from '@/components/canvas/StoryTreePanel';
+const StoryPlayerOverlay = lazy(() =>
+  import('@/components/canvas/StoryPlayerOverlay').then((mod) => ({
+    default: mod.StoryPlayerOverlay,
+  })),
+);
+const StoryGroupToolbar = lazy(() =>
+  import('./ui/StoryGroupToolbar').then((mod) => ({
+    default: mod.StoryGroupToolbar,
+  })),
+);
+const StoryVariablesPanel = lazy(() =>
+  import('@/components/canvas/StoryVariablesPanel').then((mod) => ({
+    default: mod.StoryVariablesPanel,
+  })),
+);
+const StoryLintPanel = lazy(() =>
+  import('@/components/canvas/StoryLintPanel').then((mod) => ({
+    default: mod.StoryLintPanel,
+  })),
+);
+const StoryTreePanel = lazy(() =>
+  import('@/components/canvas/StoryTreePanel').then((mod) => ({
+    default: mod.StoryTreePanel,
+  })),
+);
 import { holdCanvasAutosave } from '@/features/freezone/canvasAutosaveHold';
 import {
   migratePastedNodeAssets,
@@ -5151,10 +5173,16 @@ export function Canvas({
     };
   }, [nodePlacementClientPosition, pendingNodePlacement, t]);
 
+  const hasStoryGroup = useCanvasStore((state) => state.nodes.some(isStoryGroup));
+
   return (
     <CreditDisplayHiddenProvider value={isCeRuntime()}>
     <div className="relative flex h-full min-h-0 w-full flex-col">
-      {!taskPanelOpen && !suspended && <StoryGroupToolbar />}
+      {!taskPanelOpen && !suspended && hasStoryGroup && (
+        <Suspense fallback={null}>
+          <StoryGroupToolbar />
+        </Suspense>
+      )}
     <div
       ref={wrapperRef}
       data-canvas-tool={handToolActive ? 'hand' : 'move'}
@@ -5261,18 +5289,28 @@ export function Canvas({
         {minimapVisible && <CanvasMinimapBookmarksOverlay onHoverChange={setMinimapHover} />}
 
         {openStoryVariablesGroupId && (
-          <StoryVariablesPanel groupId={openStoryVariablesGroupId} onClose={closeStoryVariables} />
+          <Suspense fallback={null}>
+            <StoryVariablesPanel groupId={openStoryVariablesGroupId} onClose={closeStoryVariables} />
+          </Suspense>
         )}
 
         {openStoryLintGroupId && (
-          <StoryLintPanel groupId={openStoryLintGroupId} onClose={closeStoryLint} />
+          <Suspense fallback={null}>
+            <StoryLintPanel groupId={openStoryLintGroupId} onClose={closeStoryLint} />
+          </Suspense>
         )}
 
         {openStoryTreeGroupId && (
-          <StoryTreePanel groupId={openStoryTreeGroupId} onClose={closeStoryTree} />
+          <Suspense fallback={null}>
+            <StoryTreePanel groupId={openStoryTreeGroupId} onClose={closeStoryTree} />
+          </Suspense>
         )}
 
-        <StoryPlayerOverlay />
+        {hasStoryGroup && (
+          <Suspense fallback={null}>
+            <StoryPlayerOverlay />
+          </Suspense>
+        )}
         <SelectedNodeOverlay />
         <LightEditorCanvasOverlay />
         <MultiSelectionToolbar projectId={projectId} canvasId={canvasId} />

@@ -3,9 +3,11 @@
 import asyncio
 import json
 import logging
+import re
 from dataclasses import asdict
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import anyio
 from fastapi import APIRouter, Depends, Query, Request
@@ -39,6 +41,24 @@ router = APIRouter()
 
 _SSE_REVERIFY_INTERVAL_S = 30.0
 _TASK_NOT_FOUND_GRACE_S = 10.0
+_PRIVATE_TEXT = re.compile(
+    r"(?i)(?:\b(?:bearer\s+|(?:api[_ -]?key|password|token|secret|authorization|x-amz-signature|x-amz-credential|x-amz-security-token|ossaccesskeyid|signature)\s*[:=])"
+    r"|\bsk-[a-z0-9_-]{12,}|\b[A-Z]:[\\/]|\\\\[^\\\s]+\\"
+    r"|(?:^|\s)/(?:home|users|root|tmp|var|mnt|app|srv|data|etc|opt|workspace)/)"
+)
+_SECRET_FIELDS = re.compile(
+    r"(?i)(?:password|secret|credential|authorization|api[_-]?key|(?:^|_)token(?:$|_)|"
+    r"traceback|exception|(?:^|_)stderr(?:$|_)|raw_error|signed_url|cookie|signature|access_key|headers)"
+)
+_PUBLIC_METADATA = {
+    "backend", "queue_kind", "product_surface", "beat_numbers", "display_name",
+    "display_name_user_content", "scene_name", "step", "character_name",
+    "identity_id", "identity_name", "prop_name", "canvas_id", "node_id",
+    "mode_key", "error_code", "missing_beat_numbers", "model", "provider", "refund_eligible",
+    "cancel_requested", "cancelled_before_execution", "target_name",
+    "source_label", "target_label",
+}
+_CACHE_HEADERS = {"Cache-Control": "private, no-store"}
 _TASK_TYPE_LABELS = {
     "ingest_fast": "快速导入",
     "build_characters": "构建角色",
@@ -111,7 +131,7 @@ def _effective_task_status(t: TaskState) -> str:
 def _serialize_task_timestamp(value: str) -> str:
     parsed = parse_task_timestamp(value)
     if parsed is None:
-        return str(value or "")
+        return ""
     return parsed.isoformat().replace("+00:00", "Z")
 
 
@@ -176,12 +196,33 @@ def _project_static_url_for_abs_path(ctx: ProjectContext, value: str) -> str | N
 
 def _is_local_abs_path_value(value: str) -> bool:
     raw = str(value or "").strip()
-    return bool(raw) and not _is_public_url_value(raw) and Path(raw).is_absolute()
+    return bool(raw) and not _is_public_url_value(raw) and (
+        Path(raw).is_absolute() or PureWindowsPath(raw).is_absolute()
+    )
+
+
+def _public_text(value: str) -> str:
+    if value.startswith(("/api/v1/", "/static/", "https://", "http://")):
+        try:
+            parts = urlsplit(value)
+            if parts.username or parts.password or _PRIVATE_TEXT.search(parts.path):
+                return ""
+            query = urlencode([
+                (key, item) for key, item in parse_qsl(parts.query)
+                if key in {"v", "st_v", "st_thumb"} and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", item)
+            ])
+            return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
+        except ValueError:
+            return ""
+        return value
+    if _is_local_abs_path_value(value) or _PRIVATE_TEXT.search(value):
+        return ""
+    return value
 
 
 def _sanitize_task_result_for_client(value: Any, *, ctx: ProjectContext | None) -> Any:
-    if ctx is None:
-        return value
+    if isinstance(value, str):
+        return _public_text(value)
     if isinstance(value, list):
         return [_sanitize_task_result_for_client(item, ctx=ctx) for item in value]
     if not isinstance(value, dict):
@@ -190,14 +231,22 @@ def _sanitize_task_result_for_client(value: Any, *, ctx: ProjectContext | None) 
     sanitized: dict[str, Any] = {}
     for key, item in value.items():
         key_text = str(key)
+        if _SECRET_FIELDS.search(key_text) or not _public_text(key_text):
+            continue
+        if key_text == "task_metadata":
+            if isinstance(item, dict):
+                sanitized[key_text] = _public_metadata(item)
+            continue
+        if key_text in {"error", "error_message", "detail"} and isinstance(item, str):
+            continue
         if _is_result_path_key(key_text):
             url_key = _url_key_for_path_key(key_text)
-            if isinstance(item, str):
+            if ctx is not None and isinstance(item, str):
                 url = _project_static_url_for_abs_path(ctx, item)
                 if url:
                     sanitized.setdefault(url_key, url)
                     continue
-            if isinstance(item, list):
+            if ctx is not None and isinstance(item, list):
                 urls = [
                     url
                     for url in (
@@ -219,6 +268,13 @@ def _sanitize_task_result_for_client(value: Any, *, ctx: ProjectContext | None) 
                 continue
         sanitized[key_text] = _sanitize_task_result_for_client(item, ctx=ctx)
     return sanitized
+
+
+def _public_metadata(metadata: dict) -> dict:
+    return {
+        key: _sanitize_task_result_for_client(value, ctx=None)
+        for key, value in metadata.items() if key in _PUBLIC_METADATA
+    }
 
 
 def _current_task_message_fields(metadata: dict | None) -> dict:
@@ -255,7 +311,7 @@ def _task_log_fields(entries: list | None) -> dict:
     return fields
 
 
-def _serialize_task(t: TaskState, *, ctx: ProjectContext | None = None) -> dict:
+def _serialize_task(t: TaskState, *, ctx: ProjectContext | None = None, contract: int = 1) -> dict:
     metadata = t.metadata if isinstance(t.metadata, dict) else {}
     if t.project_id:
         key = project_task_state_key(
@@ -289,17 +345,30 @@ def _serialize_task(t: TaskState, *, ctx: ProjectContext | None = None) -> dict:
             display_parts.append(step_label)
         display_name = " · ".join(display_parts)
     payload = asdict(t)
+    payload.pop("version")
+    payload["metadata"] = _public_metadata(metadata) if t.metadata is not None else None
+    payload["error"] = "Task failed" if t.error else None
+    payload["current_task"] = (
+        "Task failed" if t.status == "failed" else _public_text(t.current_task or "")
+    )
+    payload["scope"] = _public_text(t.scope) if t.scope is not None else None
     for field in ("created_at", "updated_at", "completed_at", "expires_at"):
         payload[field] = _serialize_task_timestamp(payload.get(field, ""))
-    payload.update(_task_log_fields(payload.get("logs")))
+    payload.update(_task_log_fields(_sanitize_task_result_for_client(t.logs, ctx=None)))
     payload["result"] = _sanitize_task_result_for_client(payload.get("result"), ctx=ctx)
     payload["status"] = _effective_task_status(t)
+    if contract == 2:
+        for field in ("username", "requester_user_id", "owner_username", "project", "project_name"):
+            payload.pop(field, None)
+        payload["version"] = str(t.version)
+        for field in ("created_at", "updated_at", "completed_at", "expires_at"):
+            payload[field] = payload[field] or None
     return {
         **payload,
-        "error_code": metadata.get("error_code"),
+        "error_code": payload["metadata"].get("error_code") if payload["metadata"] else None,
         "task_key": key,
         "task_type_label": task_type_label,
-        "display_name": display_name,
+        "display_name": _public_text(display_name) or task_type_label,
         # display_name 一律是中文：要么这里按 task_type 拼，要么调用方
         # (freezone / scripts 的 task_display) 传的写死中文，两者英文界面下都不能直接用，
         # 所以默认可本地化，前端按 task_type / metadata 重拼。
@@ -309,7 +378,7 @@ def _serialize_task(t: TaskState, *, ctx: ProjectContext | None = None) -> dict:
         # task_display 全部由服务端构造、请求体注入不进来，所以这个标记必须是后端
         # 自己打的，不能改成读客户端字段。
         "display_name_localizable": not bool(metadata.get("display_name_user_content")),
-        **_current_task_message_fields(t.metadata),
+        **_sanitize_task_result_for_client(_current_task_message_fields(t.metadata), ctx=None),
     }
 
 
@@ -319,13 +388,82 @@ def _remaining(limit: int | None, active: int) -> int | None:
     return max(limit - active, 0)
 
 
+def _cursor(request: Request, after: str | None) -> int | None:
+    raw = request.headers.get("last-event-id", after)
+    if raw is None or not re.fullmatch(r"[0-9]{1,19}", raw):
+        return None
+    return int(raw)
+
+
+def _task_feed_response(
+    ctx: ProjectContext, request: Request, *, after: str | None, interval: float,
+    heartbeat_sec: float, task_key: str | None = None, task_id: str | None = None,
+):
+    async def event_generator(shutdown: anyio.Event):
+        cursor = _cursor(request, after)
+        last_auth_check = asyncio.get_running_loop().time()
+        last_heartbeat = float("-inf")
+        manager = get_task_manager()
+        while True:
+            valid, last_auth_check = await _sse_token_still_valid(request, last_auth_check)
+            if not valid:
+                yield {"event": "auth_revoked", "data": json.dumps({"reason": "unauthorized"})}
+                return
+            high, snapshot, events = await run_in_threadpool(
+                manager.read_task_feed, ctx, after=cursor, task_key=task_key, task_id=task_id,
+            )
+            if snapshot is not None:
+                cursor = high
+                yield {
+                    "event": "snapshot",
+                    "id": str(high),
+                    "data": json.dumps({
+                        "snapshot_version": str(high),
+                        "tasks": [_serialize_task(task, ctx=ctx, contract=2) for task in snapshot],
+                    }, ensure_ascii=False),
+                }
+            else:
+                for event in events:
+                    cursor = event["version"]
+                    if event["event"] == "task_updated":
+                        name = "task_updated"
+                        data = _serialize_task(event["state"], ctx=ctx, contract=2)
+                    else:
+                        name = "deleted"
+                        data = {
+                            "task_key": event["task_key"], "task_id": event["task_id"],
+                            "version": str(cursor), "reason": event["event"],
+                        }
+                    yield {"event": name, "id": str(cursor), "data": json.dumps(data, ensure_ascii=False)}
+                if len(events) == 256:
+                    continue
+                cursor = high
+            now = asyncio.get_running_loop().time()
+            if now - last_heartbeat >= heartbeat_sec:
+                yield {"event": "heartbeat", "data": json.dumps({"ts": now})}
+                last_heartbeat = now
+            if await wait_interval_or_shutdown(shutdown, interval):
+                return
+
+    response = shutdown_aware_sse_response(event_generator)
+    response.headers.update(_CACHE_HEADERS)
+    return response
+
+
 @router.get("/projects/{project}/tasks")
-async def list_project_tasks(project: str, user: dict = Depends(get_api_user)):
+async def list_project_tasks(project: str, user: dict = Depends(get_api_user), contract: int = 1):
     """列出单个项目的任务。生产多节点路径由 OpenResty 路由到项目 home node。"""
     ctx = await resolve_project_context(
         user=user, project_id=project, required_role="viewer"
     )
     mgr = get_task_manager()
+    if contract == 2:
+        version, tasks, _events = await run_in_threadpool(mgr.read_task_feed, ctx)
+        return JSONResponse({
+            "ok": True,
+            "data": [_serialize_task(task, ctx=ctx, contract=2) for task in tasks or []],
+            "snapshot_version": str(version),
+        }, headers=_CACHE_HEADERS)
     tasks = await run_in_threadpool(mgr.list_tasks_for_project, ctx)
     tasks.sort(key=lambda task: task.updated_at or task.created_at or "", reverse=True)
     return {"ok": True, "data": [_serialize_task(t, ctx=ctx) for t in tasks]}
@@ -409,12 +547,21 @@ async def get_project_task(
         None, description="任务作用域（mode_key、grid_index 等）"
     ),
     user: dict = Depends(get_api_user),
+    contract: int = 1,
+    task_id: str | None = None,
 ):
     """查询单个项目内指定任务的状态。"""
     ctx = await resolve_project_context(
         user=user, project_id=project, required_role="viewer"
     )
     mgr = get_task_manager()
+    if contract == 2:
+        key = project_task_state_key(task_type, ctx.project_id, episode, beat_num=beat_num, scope=scope)
+        task, reason = await run_in_threadpool(mgr.get_task_feed_entry, ctx, key, task_id)
+        payload = {"ok": True, "data": _serialize_task(task, ctx=ctx, contract=2) if task else None}
+        if reason is not None:
+            payload["reason"] = reason
+        return JSONResponse(payload, headers=_CACHE_HEADERS)
     task = await run_in_threadpool(
         mgr.get_task_for_project,
         ctx,
@@ -442,11 +589,15 @@ async def stream_project_tasks(
         ),
     ),
     user: dict = Depends(get_api_user_or_query),
+    contract: int = 1,
+    after: str | None = None,
 ):
     """项目级 SSE 任务流。OpenResty 可按 project_id 路由到 home node。"""
     ctx = await resolve_project_context(
         user=user, project_id=project, required_role="viewer"
     )
+    if contract == 2:
+        return _task_feed_response(ctx, request, after=after, interval=interval, heartbeat_sec=heartbeat_sec)
 
     async def event_generator(shutdown: anyio.Event):
         mgr = get_task_manager()
@@ -530,11 +681,21 @@ async def stream_project_task(
     scope: str | None = Query(None),
     interval: float = Query(2.0, ge=0.5, le=10.0),
     user: dict = Depends(get_api_user_or_query),
+    contract: int = 1,
+    after: str | None = None,
+    task_id: str | None = None,
+    heartbeat_sec: float = Query(15.0, ge=1.0, le=60.0),
 ):
     """项目级单任务 SSE 端点。"""
     ctx = await resolve_project_context(
         user=user, project_id=project, required_role="viewer"
     )
+    if contract == 2:
+        key = project_task_state_key(task_type, ctx.project_id, episode, beat_num=beat_num, scope=scope)
+        return _task_feed_response(
+            ctx, request, after=after, interval=interval, heartbeat_sec=heartbeat_sec,
+            task_key=key, task_id=task_id,
+        )
 
     async def event_generator(shutdown: anyio.Event):
         last_progress = -1.0
@@ -590,18 +751,19 @@ async def stream_project_task(
             is_terminal = effective_status in ("completed", "failed", "cancelled")
 
             if changed or is_terminal:
+                public = _serialize_task(task, ctx=ctx)
                 payload = {
                     "status": effective_status,
                     "progress": round(task.progress, 3),
-                    "current_task": task.current_task,
-                    **_task_log_fields(task.logs[-100:]),
-                    **_current_task_message_fields(task.metadata),
+                    "current_task": public["current_task"],
+                    **{key: public[key] for key in ("logs", "logs_i18n", "current_task_code", "current_task_params")
+                       if key in public},
                 }
                 if is_terminal:
-                    payload["result"] = task.result
-                    payload["error"] = task.error
+                    payload["result"] = public["result"]
+                    payload["error"] = public["error"]
                     if isinstance(task.metadata, dict):
-                        payload["error_code"] = task.metadata.get("error_code")
+                        payload["error_code"] = public["error_code"]
 
                 yield {
                     "event": effective_status,
@@ -633,6 +795,7 @@ async def cancel_project_task_route(
     force: bool = Query(False, description="确认终止已开始执行的任务"),
     acknowledge_no_refund: bool = Query(False, description="确认运行中终止不退积分"),
     user: dict = Depends(get_api_user),
+    task_id: str | None = None,
 ):
     """终止一个项目任务。
 
@@ -659,7 +822,7 @@ async def cancel_project_task_route(
         beat_num=beat_num,
         scope=scope,
     )
-    if not task:
+    if not task or (task_id is not None and task.task_id != task_id):
         logger.warning(
             "[%s] cancel_project_task: task not found (type=%s episode=%s beat=%s scope=%s)",
             project,

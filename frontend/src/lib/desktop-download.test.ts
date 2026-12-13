@@ -1,188 +1,189 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
+import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  DESKTOP_MANIFEST_URL,
   detectDesktopPlatform,
   FALLBACK_DOWNLOAD_URL,
-  parseManifestRelease,
-  pickInstallerFromManifest,
+  parseDesktopManifest,
   resolveDesktopRelease,
+  resolveDesktopReleases,
 } from "./desktop-download";
+import {
+  resetDesktopReleaseCacheForTests,
+  useDesktopRelease,
+} from "@/hooks/use-desktop-release";
 
-// 与发布流水线产出的 electron-updater 清单同形状(url 字段带版本号文件名)。
-const WINDOWS_MANIFEST = `version: 1.1.0
-files:
-  - url: ReelForge-Setup-1.1.0.exe
-    sha512: occFiM5M3gMp2RqWdM+5Fjw==
-    size: 883116200
-path: ReelForge-Setup-1.1.0.exe
-sha512: occFiM5M3gMp2RqWdM+5Fjw==
-releaseDate: '2026-07-15T08:45:34.419Z'
-`;
-
-// macOS 清单同时列 zip(自动更新载体)与 dmg(首装载体)。
-const MAC_MANIFEST = `version: 1.1.0
-files:
-  - url: ReelForge-1.1.0-arm64.zip
-    sha512: Bw4uOHg/lIXnqAlOKsuZMw==
-    size: 1003619976
-  - url: ReelForge-1.1.0-arm64.dmg
-    sha512: 5xw1uPGkX0Yl3m2n4o5p6q==
-    size: 969342976
-path: ReelForge-1.1.0-arm64.zip
-sha512: Bw4uOHg/lIXnqAlOKsuZMw==
-releaseDate: '2026-07-15T08:45:34.419Z'
-`;
-
-// 文件名带空格的形态(electron-builder NSIS 默认 artifactName)。
-const SPACED_MANIFEST = `version: 1.1.0
-files:
-  - url: ReelForge Setup 1.1.0.exe
-    sha512: occFiM5M3gMp2RqWdM+5Fjw==
-    size: 883116200
-path: ReelForge Setup 1.1.0.exe
-releaseDate: '2026-07-15T08:45:34.419Z'
-`;
-
-describe("pickInstallerFromManifest", () => {
-  it("picks the .exe from the Windows manifest", () => {
-    expect(pickInstallerFromManifest(WINDOWS_MANIFEST, "windows")).toEqual({
-      file: "ReelForge-Setup-1.1.0.exe",
-      sha512: "occFiM5M3gMp2RqWdM+5Fjw==",
-    });
-  });
-
-  // 顶层 sha512 属于顶层 path:(zip),挂到 dmg 上会让用户按错的值核验。
-  it("pairs the .dmg with its own sha512, not the zip's or the top-level one", () => {
-    expect(pickInstallerFromManifest(MAC_MANIFEST, "mac")).toEqual({
-      file: "ReelForge-1.1.0-arm64.dmg",
+const VALID_MANIFEST = {
+  version: "1.3.2",
+  releaseDate: "2026-08-07T08:45:34.419Z",
+  platforms: {
+    mac: {
+      url: "https://dl.example.com/releases/ReelForge-1.3.2-arm64.dmg",
       sha512: "5xw1uPGkX0Yl3m2n4o5p6q==",
+      filename: "ReelForge-1.3.2-arm64.dmg",
+      size: 969342976,
+    },
+    windows: {
+      url: "https://dl.example.com/releases/ReelForge%20Setup%201.3.2.exe",
+      sha512: "occFiM5M3gMp2RqWdM+5Fjw==",
+      filename: "ReelForge Setup 1.3.2.exe",
+      size: 883116200,
+    },
+  },
+};
+
+describe("parseDesktopManifest", () => {
+  it("validates HTTPS URL, extension, semver, releaseDate, sha512, filename, and size", () => {
+    const parsed = parseDesktopManifest(VALID_MANIFEST);
+    expect(parsed.mac).toEqual({
+      url: "https://dl.example.com/releases/ReelForge-1.3.2-arm64.dmg",
+      resolved: true,
+      status: "ready",
+      version: "1.3.2",
+      releaseDate: "2026-08-07",
+      sha512: "5xw1uPGkX0Yl3m2n4o5p6q==",
+      filename: "ReelForge-1.3.2-arm64.dmg",
+      size: 969342976,
+    });
+    expect(parsed.windows).toEqual({
+      url: "https://dl.example.com/releases/ReelForge%20Setup%201.3.2.exe",
+      resolved: true,
+      status: "ready",
+      version: "1.3.2",
+      releaseDate: "2026-08-07",
+      sha512: "occFiM5M3gMp2RqWdM+5Fjw==",
+      filename: "ReelForge Setup 1.3.2.exe",
+      size: 883116200,
     });
   });
 
-  it("returns null when the wanted installer type is absent", () => {
-    expect(pickInstallerFromManifest(WINDOWS_MANIFEST, "mac")).toBeNull();
-    expect(pickInstallerFromManifest("", "windows")).toBeNull();
-  });
+  it("rejects non-HTTPS URLs, wrong installer extensions, credentials in URL, invalid version, and missing/invalid checksum", () => {
+    const bad = parseDesktopManifest({
+      version: "1.3.2",
+      releaseDate: "2026-08-07",
+      platforms: {
+        mac: {
+          // http:// is forbidden
+          url: "http://dl.example.com/ReelForge-1.3.2.dmg",
+          sha512: "5xw1uPGkX0Yl3m2n4o5p6q==",
+        },
+        windows: {
+          // .zip is not a Windows .exe installer
+          url: "https://dl.example.com/ReelForge-1.3.2.zip",
+          sha512: "occFiM5M3gMp2RqWdM+5Fjw==",
+        },
+      },
+    });
+    expect(bad.mac.resolved).toBe(false);
+    expect(bad.mac.status).toBe("unavailable");
+    expect(bad.mac.url).toBe(FALLBACK_DOWNLOAD_URL);
+    expect(bad.windows.resolved).toBe(false);
+    expect(bad.windows.status).toBe("unavailable");
+    expect(bad.windows.url).toBe(FALLBACK_DOWNLOAD_URL);
 
-  it("leaves sha512 null when the entry has none", () => {
-    expect(
-      pickInstallerFromManifest("files:\n  - url: ReelForge-1.0.dmg\n", "mac"),
-    ).toEqual({ file: "ReelForge-1.0.dmg", sha512: null });
-  });
-
-  // electron-builder 的 NSIS 默认 artifactName 带空格,YAML 里是裸标量。
-  it("keeps spaces in the filename", () => {
-    expect(pickInstallerFromManifest(SPACED_MANIFEST, "windows")?.file).toBe(
-      "ReelForge Setup 1.1.0.exe",
-    );
-  });
-
-  it("strips quoting when the manifest quotes the value", () => {
-    expect(
-      pickInstallerFromManifest("files:\n  - url: 'ReelForge 1.0.dmg'\n", "mac")
-        ?.file,
-    ).toBe("ReelForge 1.0.dmg");
+    const badMeta = parseDesktopManifest({
+      version: "not-a-semver",
+      releaseDate: "2026-02-31",
+      platforms: {
+        mac: {
+          url: "https://user:pass@dl.example.com/ReelForge-1.3.2.dmg",
+          sha512: "bad",
+        },
+        windows: {
+          url: "https://dl.example.com/ReelForge-1.3.2.exe",
+          sha512: "occFiM5M3gMp2RqWdM+5Fjw==",
+          size: -5,
+        },
+      },
+    });
+    expect(badMeta.mac.resolved).toBe(false);
+    expect(badMeta.windows.resolved).toBe(false);
   });
 });
 
-describe("parseManifestRelease", () => {
-  it("reads version and release date off the manifest", () => {
-    expect(parseManifestRelease(WINDOWS_MANIFEST)).toEqual({
-      version: "1.1.0",
-      releaseDate: "2026-07-15",
-    });
-  });
-
-  // path: 那行也含版本号,但只有行首的 version: 才算数。
-  it("ignores version-looking text on other lines", () => {
-    expect(parseManifestRelease(MAC_MANIFEST).version).toBe("1.1.0");
-  });
-
-  it("returns nulls when the fields are missing", () => {
-    expect(parseManifestRelease("")).toEqual({
-      version: null,
-      releaseDate: null,
-    });
-  });
-});
-
-describe("resolveDesktopRelease", () => {
+describe("resolveDesktopReleases & useDesktopRelease (same-origin /desktop/manifest.json)", () => {
   afterEach(() => {
+    resetDesktopReleaseCacheForTests();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
-  function stubManifest(body: string) {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(body, { status: 200 })),
-    );
-  }
+  it("fetches strictly same-origin /desktop/manifest.json and never contacts github.com", async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      expect(String(input)).toBe(DESKTOP_MANIFEST_URL);
+      expect(String(input)).not.toContain("github.com");
+      return new Response(JSON.stringify(VALID_MANIFEST), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    vi.stubGlobal("fetch", fetchSpy);
 
-  it("percent-encodes a filename with spaces exactly once", async () => {
-    stubManifest(SPACED_MANIFEST);
-    const release = await resolveDesktopRelease("windows");
-    expect(release.url).toBe(
-      "https://github.com/yangda611/reelforge/releases/download/ReelForge%20Setup%201.1.0.exe",
-    );
-  });
-
-  it("carries the installer's own checksum through", async () => {
-    stubManifest(MAC_MANIFEST);
-    await expect(resolveDesktopRelease("mac")).resolves.toEqual({
-      url: "https://github.com/yangda611/reelforge/releases/download/ReelForge-1.1.0-arm64.dmg",
-      resolved: true,
-      version: "1.1.0",
-      releaseDate: "2026-07-15",
-      sha512: "5xw1uPGkX0Yl3m2n4o5p6q==",
+    const mac = await resolveDesktopRelease("mac");
+    expect(mac.resolved).toBe(true);
+    expect(mac.status).toBe("ready");
+    expect(mac.url).toBe("https://dl.example.com/releases/ReelForge-1.3.2-arm64.dmg");
+    expect(fetchSpy).toHaveBeenCalledWith(DESKTOP_MANIFEST_URL, {
+      cache: "no-store",
+      credentials: "same-origin",
     });
   });
 
-  // 清单里已经是编码过的写法,再 encode 一次会变成 %2520。
-  it("does not double-encode an already-encoded filename", async () => {
-    stubManifest("files:\n  - url: ReelForge%20Setup%201.1.0.exe\n");
-    const release = await resolveDesktopRelease("windows");
-    expect(release.url).toBe(
-      "https://github.com/yangda611/reelforge/releases/download/ReelForge%20Setup%201.1.0.exe",
-    );
-  });
-
-  it("falls back and warns when the fetch is blocked", async () => {
+  it("degrades cleanly to unavailable with explicit fallback URL when manifest returns 404 or invalid JSON", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => {
-        throw new TypeError("Failed to fetch");
-      }),
+      vi.fn(async () => new Response("Not Found", { status: 404 })),
     );
-    await expect(resolveDesktopRelease("mac")).resolves.toEqual({
+
+    const releases = await resolveDesktopReleases();
+    expect(releases.mac).toEqual({
       url: FALLBACK_DOWNLOAD_URL,
       resolved: false,
+      status: "unavailable",
       version: null,
       releaseDate: null,
       sha512: null,
+      filename: null,
+      size: null,
     });
+    expect(releases.windows.status).toBe("unavailable");
     expect(warn).toHaveBeenCalled();
   });
 
-  // 半成功:清单读得到版本号,files: 里却没有 dmg(命名漂移、那一版只发了
-  // zip)。version 非空但 url 已经是兜底 —— 调用方要能分辨,否则会把它当
-  // 成功结果缓存一整个会话。
-  it("reports resolved=false when the manifest has a version but no installer", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    stubManifest(
-      "version: 1.1.0\nfiles:\n  - url: ReelForge-1.1.0-arm64.zip\n",
-    );
-    await expect(resolveDesktopRelease("mac")).resolves.toEqual({
-      url: FALLBACK_DOWNLOAD_URL,
-      resolved: false,
-      version: "1.1.0",
-      releaseDate: null,
-      sha512: null,
-    });
-    expect(warn).toHaveBeenCalled();
+  it("loads both platforms in a single same-origin request in useDesktopRelease and retries if prior load failed", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fetchSpy = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("Not Found", { status: 404 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(VALID_MANIFEST), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    vi.stubGlobal("fetch", fetchSpy);
+
+    // First mount: 404 -> unavailable, NOT cached.
+    const first = renderHook(() => useDesktopRelease());
+    await waitFor(() => expect(first.result.current.mac.status).toBe("unavailable"));
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    first.unmount();
+
+    // Second mount: retries and resolves both platforms, then caches.
+    const second = renderHook(() => useDesktopRelease());
+    await waitFor(() => expect(second.result.current.mac.status).toBe("ready"));
+    expect(second.result.current.windows.status).toBe("ready");
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    second.unmount();
+
+    // Third mount: served from cache with no extra fetch.
+    const third = renderHook(() => useDesktopRelease());
+    expect(third.result.current.mac.status).toBe("ready");
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 });
 

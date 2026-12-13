@@ -2,6 +2,7 @@
 
 import logging
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
@@ -25,6 +26,47 @@ router = APIRouter()
 # (``withImageCacheBust`` in the frontend). Their presence is what makes a URL
 # safe to cache for a long time.
 _VERSION_PARAMS = ("st_v", "v")
+_NOSNIFF = {"X-Content-Type-Options": "nosniff"}
+_MEDIA_MAGIC = {
+    ".png": ("image/png", (b"\x89PNG\r\n\x1a\n",)),
+    ".jpg": ("image/jpeg", (b"\xff\xd8\xff",)),
+    ".jpeg": ("image/jpeg", (b"\xff\xd8\xff",)),
+    ".gif": ("image/gif", (b"GIF87a", b"GIF89a")),
+    ".webm": ("video/webm", (b"\x1a\x45\xdf\xa3",)),
+    ".ogg": ("audio/ogg", (b"OggS",)),
+    ".opus": ("audio/ogg", (b"OggS",)),
+    ".flac": ("audio/flac", (b"fLaC",)),
+}
+
+
+def _validated_media_type(path: Path) -> str | None:
+    suffix = path.suffix.lower()
+    if suffix not in _MEDIA_MAGIC and suffix not in {
+        ".webp", ".wav", ".mp3", ".aac", ".mp4", ".m4a", ".mov", ".avif",
+    }:
+        return None
+    try:
+        with path.open("rb") as stream:
+            head = stream.read(64)
+    except OSError:
+        return None
+    if suffix in _MEDIA_MAGIC:
+        media_type, signatures = _MEDIA_MAGIC[suffix]
+        return media_type if head.startswith(signatures) else None
+    if suffix in {".webp", ".wav"}:
+        expected = b"WEBP" if suffix == ".webp" else b"WAVE"
+        if head[:4] == b"RIFF" and head[8:12] == expected:
+            return "image/webp" if suffix == ".webp" else "audio/wav"
+    if len(head) >= 4 and suffix == ".mp3":
+        if head.startswith(b"ID3") or (head[0] == 0xFF and head[1] & 0xE6 >= 0xE2):
+            return "audio/mpeg"
+    if len(head) >= 7 and suffix == ".aac" and head[0] == 0xFF and head[1] & 0xF6 == 0xF0:
+        return "audio/aac"
+    if len(head) >= 16 and head[4:8] == b"ftyp":
+        if suffix == ".avif":
+            return "image/avif" if head[8:12] in {b"avif", b"avis"} else None
+        return {".mp4": "video/mp4", ".m4a": "audio/mp4", ".mov": "video/quicktime"}.get(suffix)
+    return None
 
 
 def _variant_cache_control(request: Request | None) -> str:
@@ -92,7 +134,7 @@ def _redirect_to_original_url(request: Request) -> RedirectResponse:
     return RedirectResponse(
         url=location,
         status_code=302,
-        headers={"Cache-Control": "no-store"},
+        headers={"Cache-Control": "no-store", **_NOSNIFF},
     )
 
 
@@ -139,11 +181,13 @@ def _maybe_thumbnail_response(
         return None
     # Passing the stat makes FileResponse compute etag/last-modified now rather
     # than mid-send, so the value is available to answer a conditional request.
+    if _validated_media_type(thumb) != "image/webp":
+        return _redirect_to_original_url(request) if request is not None else None
     response = FileResponse(
         path=str(thumb),
         media_type="image/webp",
         stat_result=stat_result,
-        headers={"Cache-Control": cache_control},
+        headers={"Cache-Control": cache_control, "Content-Disposition": "inline", **_NOSNIFF},
     )
     if _etag_matches(request, response.headers.get("etag")):
         # FileResponse itself never answers a conditional request — that lives in
@@ -156,6 +200,7 @@ def _maybe_thumbnail_response(
                 "Cache-Control": cache_control,
                 "ETag": response.headers["etag"],
                 "Last-Modified": response.headers["last-modified"],
+                **_NOSNIFF,
             },
         )
     return response
@@ -176,7 +221,7 @@ def _resolve_project_file(resolved: ProjectResolution, file_path: str) -> Path:
     return requested
 
 
-def _serve_or_redirect_to_oss(requested: Path, *, as_download: bool):
+def _serve_or_redirect_to_oss(requested: Path, *, as_download: bool, head: bool = False):
     """Serve a resolved project file, preferring a 302 to a presigned OSS URL.
 
     OUTPUT_DIR is an ossfs mount, so every file here already exists in OSS. When
@@ -188,6 +233,16 @@ def _serve_or_redirect_to_oss(requested: Path, *, as_download: bool):
     or the object is not yet readable in OSS (ossfs write-back lag), so behaviour
     degrades gracefully and same-origin frontend URLs keep working.
     """
+    media_type = None if as_download else _validated_media_type(requested)
+    disposition = "inline" if media_type else f"attachment; filename*=UTF-8''{quote(requested.name, safe='')}"
+    media_type = media_type or "application/octet-stream"
+    headers = {"Content-Disposition": disposition, **_NOSNIFF}
+    overrides = {
+        "response-content-type": media_type,
+        "response-content-disposition": disposition,
+    }
+    if head:
+        return FileResponse(path=str(requested), media_type=media_type, headers=headers)
     presigned = None
     try:
         if as_download:
@@ -195,11 +250,13 @@ def _serve_or_redirect_to_oss(requested: Path, *, as_download: bool):
             from novelvideo.utils.oss_client import maybe_presign_existing_output
 
             if getattr(config, "DOWNLOAD_VIA_OSS", False):
-                presigned = maybe_presign_existing_output(requested)
+                presigned = maybe_presign_existing_output(requested, response_headers=overrides)
         else:
             from novelvideo.utils.oss_client import maybe_presign_static
 
-            presigned = maybe_presign_static(requested, requested.stat().st_mtime_ns)
+            presigned = maybe_presign_static(
+                requested, requested.stat().st_mtime_ns, response_headers=overrides,
+            )
     except Exception:
         logger.debug("OSS presign skipped for %s", requested, exc_info=True)
         presigned = None
@@ -208,12 +265,10 @@ def _serve_or_redirect_to_oss(requested: Path, *, as_download: bool):
         return RedirectResponse(
             url=presigned,
             status_code=302,
-            headers={"Cache-Control": "no-store"},
+            headers={"Cache-Control": "no-store", **headers},
         )
 
-    if as_download:
-        return FileResponse(path=str(requested), filename=requested.name)
-    return FileResponse(path=str(requested))
+    return FileResponse(path=str(requested), media_type=media_type, headers=headers)
 
 
 @router.get("/projects/{project}/files/{file_path:path}")
@@ -233,6 +288,7 @@ async def download_file(
     return _serve_or_redirect_to_oss(requested, as_download=True)
 
 
+@router.head("/projects/{project}/media/{file_path:path}", include_in_schema=False)
 @router.get("/projects/{project}/media/{file_path:path}")
 async def preview_file(
     project: str,
@@ -256,7 +312,7 @@ async def preview_file(
     )
     if thumbnail is not None:
         return thumbnail
-    return _serve_or_redirect_to_oss(requested, as_download=False)
+    return _serve_or_redirect_to_oss(requested, as_download=False, head=request.method == "HEAD")
 
 
 async def preview_project_media_file(
@@ -274,4 +330,6 @@ async def preview_project_media_file(
     )
     if thumbnail is not None:
         return thumbnail
-    return _serve_or_redirect_to_oss(requested, as_download=False)
+    return _serve_or_redirect_to_oss(
+        requested, as_download=False, head=request is not None and request.method == "HEAD",
+    )

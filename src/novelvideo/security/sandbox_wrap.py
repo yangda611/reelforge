@@ -451,3 +451,123 @@ def _fallback_or_raise(cmd: list[str], reason: str) -> list[str]:
     _log.warning(msg)
     warnings.warn(msg, RuntimeWarning, stacklevel=3)
     return cmd
+
+
+def _selected_chat_backend(chat_backend: str | None = None) -> str:
+    if chat_backend is not None and chat_backend.strip():
+        return chat_backend.strip().lower()
+    return (
+        os.environ.get("DRAMACLAW_CHAT_BACKEND")
+        or os.environ.get("SUPERTALE_CHAT_BACKEND")
+        or "hermes"
+    ).strip().lower() or "hermes"
+
+
+def evaluate_hermes_sandbox_status(
+    *,
+    chat_backend: str | None = None,
+) -> dict[str, object]:
+    """Evaluate Hermes sandbox capability and policy without launching a worker.
+
+    Shares the exact enforcement rules with ``wrap_command`` / ``_fallback_or_raise``:
+    - Non-Hermes chat backends (e.g. ``codex``) are never blocked.
+    - Production / EE (``SUPERTALE_ENV=production`` or ``ST_CONTROL_PLANE_DSN``)
+      fails closed whenever the sandbox cannot be used (opt-in cannot override).
+    - CE degrades to unsandboxed only when ``SUPERTALE_ALLOW_UNSANDBOXED`` is
+      explicitly enabled; otherwise it also fails closed.
+    """
+    backend = _selected_chat_backend(chat_backend)
+    system = platform.system()
+    required = _sandbox_required()
+    opt_in = _dev_unsandboxed_opt_in()
+
+    if backend != "hermes":
+        return {
+            "chat_backend": backend,
+            "platform": system,
+            "enforced": False,
+            "ready": True,
+            "mode": "not_applicable",
+            "sandboxed": False,
+            "degraded": False,
+            "required": required,
+            "unsandboxed_opt_in": opt_in,
+            "reason": f"chat backend '{backend}' does not use Hermes sandbox",
+        }
+
+    unavailable_reason: str | None = None
+    if system == "Linux":
+        binary = shutil.which("codex-linux-sandbox") or "/usr/local/bin/codex-linux-sandbox"
+        if not Path(binary).exists():
+            unavailable_reason = "codex-linux-sandbox not found on PATH"
+        elif not _linux_sandbox_active():
+            unavailable_reason = (
+                "Linux sandbox not activated (SUPERTALE_LINUX_SANDBOX not set)"
+            )
+        elif not _sandbox_can_run(binary):
+            unavailable_reason = (
+                "codex-linux-sandbox present but sandbox creation failed "
+                "(host kernel likely lacks unprivileged user namespaces)"
+            )
+    elif system == "Darwin":
+        if not Path("/usr/bin/sandbox-exec").exists():
+            unavailable_reason = "/usr/bin/sandbox-exec not found"
+        elif not SEATBELT_BASE_POLICY.is_file():
+            unavailable_reason = f"Seatbelt base policy missing: {SEATBELT_BASE_POLICY}"
+    else:
+        unavailable_reason = f"no sandbox backend on {system}"
+
+    if unavailable_reason is None:
+        return {
+            "chat_backend": backend,
+            "platform": system,
+            "enforced": True,
+            "ready": True,
+            "mode": "sandboxed",
+            "sandboxed": True,
+            "degraded": False,
+            "required": required,
+            "unsandboxed_opt_in": opt_in,
+            "reason": None,
+        }
+
+    if required:
+        return {
+            "chat_backend": backend,
+            "platform": system,
+            "enforced": True,
+            "ready": False,
+            "mode": "blocked",
+            "sandboxed": False,
+            "degraded": False,
+            "required": True,
+            "unsandboxed_opt_in": opt_in,
+            "reason": f"sandbox required (production or EE control-plane) but {unavailable_reason}",
+        }
+
+    if opt_in:
+        return {
+            "chat_backend": backend,
+            "platform": system,
+            "enforced": True,
+            "ready": True,
+            "mode": "degraded_unsandboxed",
+            "sandboxed": False,
+            "degraded": True,
+            "required": False,
+            "unsandboxed_opt_in": True,
+            "reason": unavailable_reason,
+        }
+
+    return {
+        "chat_backend": backend,
+        "platform": system,
+        "enforced": True,
+        "ready": False,
+        "mode": "blocked",
+        "sandboxed": False,
+        "degraded": False,
+        "required": False,
+        "unsandboxed_opt_in": False,
+        "reason": f"{unavailable_reason}; SUPERTALE_ALLOW_UNSANDBOXED is not set",
+    }

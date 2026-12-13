@@ -19,7 +19,7 @@ logger = logging.getLogger("novelvideo.oss_client")
 _bucket_lock = threading.Lock()
 _bucket_state: dict = {"bucket": None, "tried": False}
 
-_presign_cache: dict[tuple[str, int], tuple[str, float]] = {}
+_presign_cache: dict[tuple[str, int, tuple[tuple[str, str], ...]], tuple[str, float]] = {}
 _presign_cache_lock = threading.Lock()
 
 _static_ready_cache: set[tuple[str, int]] = set()
@@ -90,20 +90,24 @@ def local_path_to_key(local_path: str | Path) -> Optional[str]:
     return f"{prefix}/{rel_key}" if prefix else rel_key
 
 
-def presign_get(key: str, expires: int) -> Optional[str]:
+def presign_get(key: str, expires: int, *, response_headers: dict[str, str] | None = None) -> Optional[str]:
     bucket = get_bucket()
     if bucket is None:
         return None
     try:
+        if response_headers:
+            return bucket.sign_url("GET", key, expires, params=response_headers, slash_safe=True)
         return bucket.sign_url("GET", key, expires, slash_safe=True)
     except Exception as exc:
         logger.warning("presign failed key=%s: %s", key, exc)
         return None
 
 
-def presign_get_cached(key: str, mtime_ns: int, expires: int) -> Optional[str]:
+def presign_get_cached(
+    key: str, mtime_ns: int, expires: int, *, response_headers: dict[str, str] | None = None,
+) -> Optional[str]:
     now = _monotonic()
-    cache_key = (key, int(mtime_ns))
+    cache_key = (key, int(mtime_ns), tuple(sorted((response_headers or {}).items())))
     reuse_window = max(0.0, float(expires) - _SAFETY_WINDOW_S)
 
     with _presign_cache_lock:
@@ -114,7 +118,7 @@ def presign_get_cached(key: str, mtime_ns: int, expires: int) -> Optional[str]:
                 return url
             _presign_cache.pop(cache_key, None)
 
-    url = presign_get(key, expires)
+    url = presign_get(key, expires, response_headers=response_headers) if response_headers else presign_get(key, expires)
     if url is None:
         return None
     with _presign_cache_lock:
@@ -137,6 +141,7 @@ def maybe_presign_existing_output(
     local_path: str | Path,
     *,
     expires: int | None = None,
+    response_headers: dict[str, str] | None = None,
 ) -> Optional[str]:
     """Presign an ``OUTPUT_DIR`` file only if the OSS object already exists."""
 
@@ -148,6 +153,8 @@ def maybe_presign_existing_output(
     if not object_exists(key):
         return None
     expire_seconds = int(expires or getattr(config, "OSS_PRESIGN_EXPIRES", 900))
+    if response_headers:
+        return presign_get(key, expire_seconds, response_headers=response_headers)
     return presign_get(key, expire_seconds)
 
 
@@ -348,7 +355,9 @@ def _static_object_ready(local_path: str | Path, key: str, version_key: int) -> 
     return False
 
 
-def maybe_presign_static(local_path: str | Path, version_key: int) -> Optional[str]:
+def maybe_presign_static(
+    local_path: str | Path, version_key: int, *, response_headers: dict[str, str] | None = None,
+) -> Optional[str]:
     from novelvideo import config
 
     if not getattr(config, "STATIC_VIA_OSS", False):
@@ -362,6 +371,7 @@ def maybe_presign_static(local_path: str | Path, version_key: int) -> Optional[s
         key,
         int(version_key),
         int(getattr(config, "OSS_STATIC_PRESIGN_EXPIRES", 3600)),
+        response_headers=response_headers,
     )
 
 

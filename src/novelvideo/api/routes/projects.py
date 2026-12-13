@@ -8,6 +8,8 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from functools import partial
+from types import SimpleNamespace
 
 import asyncpg
 import anyio
@@ -46,6 +48,7 @@ from novelvideo.novel_source import has_imported_novel
 from novelvideo.ports import get_project_access, get_project_registry
 from novelvideo.scene_prerequisites import scene_build_applies
 from novelvideo.ports.project import ProjectRecord, require_role_value
+from novelvideo.ports.local.project import ProjectLifecycleConflict, SQLiteProjectRegistry
 from novelvideo.security import (
     ProjectStorageOwnershipError,
     assert_owned_project_storage,
@@ -83,6 +86,7 @@ from novelvideo.seedance2_i2v.voice_clone import (
     resolve_narrator_source,
 )
 from novelvideo.utils.async_ops import metadata_io_limiter, run_sync_bounded
+from novelvideo.utils.windows_paths import extended_windows_path
 
 logger = logging.getLogger("novelvideo.api.projects")
 
@@ -319,7 +323,7 @@ def _delete_quarantined_project_dirs(quarantined: list[tuple[Path, Path]]) -> No
     for _, quarantine in quarantined:
         try:
             if quarantine.exists():
-                shutil.rmtree(quarantine)
+                shutil.rmtree(extended_windows_path(quarantine))
         except OSError:
             logger.warning("failed to remove quarantined project directory: %s", quarantine)
 
@@ -1079,7 +1083,27 @@ async def _set_project_status(
         updates["deleted_at"] = ""
     # Restores share the publication lock too, and clear stale listings from
     # older releases. Restoring a project never implicitly republishes it.
-    record = await set_project_status_with_publications(ctx, registry, status)
+    if isinstance(registry, SQLiteProjectRegistry):
+        token = None
+        try:
+            token = await registry.claim_lifecycle(ctx.project_id, status)
+            claimed_registry = SimpleNamespace(update_project_status=partial(
+                registry.update_project_status, lifecycle_token=token,
+            ))
+            record = await set_project_status_with_publications(ctx, claimed_registry, status)
+            if updates:
+                await asyncio.to_thread(
+                    registry.run_lifecycle_step, ctx.project_id, token,
+                    partial(save_project_config_in_state_dir, ctx.state_dir, config=updates),
+                )
+                updates.clear()
+        except ProjectLifecycleConflict as exc:
+            raise HTTPException(409, detail={"code": exc.code}) from exc
+        finally:
+            if token is not None:
+                await registry.release_lifecycle(ctx.project_id, token)
+    else:
+        record = await set_project_status_with_publications(ctx, registry, status)
     if record is None:
         existing = await registry.get_project(ctx.project_id)
         if existing is not None and existing.purged_at:
@@ -1097,12 +1121,28 @@ async def _set_project_status(
     return {"ok": True, "data": summary.model_dump()}
 
 
+async def _resolve_lifecycle_owner(user: dict, project: str, *, cleanup: bool = False):
+    registry = get_project_registry()
+    if isinstance(registry, SQLiteProjectRegistry) and (record := await registry.get_purged_project(project)):
+        access = get_project_access()
+        user_id = await user_id_from_api_user(user)
+        principals = await access.resolve_requester_principals(user_id)
+        require_role_value(await access.effective_project_role(record, principals), "owner")
+        if cleanup:
+            try:
+                await registry.cleanup_purged_project(project)
+            except OSError:
+                logger.warning("Purged project cleanup is still pending", exc_info=True)
+        raise HTTPException(409, detail={"code": "project_already_purged"})
+    return await resolve_project_context(user=user, project_id=project, required_role="owner")
+
+
 @router.post("/projects/{project}/archive")
 async def archive_project(
     project: str,
     user: dict = Depends(require_scope("projects:lifecycle")),
 ):
-    ctx = await resolve_project_context(user=user, project_id=project, required_role="owner")
+    ctx = await _resolve_lifecycle_owner(user, project)
     return await _set_project_status(
         ctx,
         "archived",
@@ -1117,7 +1157,7 @@ async def unarchive_project(
     project: str,
     user: dict = Depends(require_scope("projects:lifecycle")),
 ):
-    ctx = await resolve_project_context(user=user, project_id=project, required_role="owner")
+    ctx = await _resolve_lifecycle_owner(user, project)
     return await _set_project_status(ctx, "active", audit_action="project.unarchive")
 
 
@@ -1126,7 +1166,7 @@ async def soft_delete_project(
     project: str,
     user: dict = Depends(require_scope("projects:lifecycle")),
 ):
-    ctx = await resolve_project_context(user=user, project_id=project, required_role="owner")
+    ctx = await _resolve_lifecycle_owner(user, project)
     return await _set_project_status(
         ctx,
         "deleted",
@@ -1141,10 +1181,10 @@ async def restore_project(
     project: str,
     user: dict = Depends(require_scope("projects:lifecycle")),
 ):
-    ctx = await resolve_project_context(user=user, project_id=project, required_role="owner")
+    ctx = await _resolve_lifecycle_owner(user, project)
     record = await get_project_registry().get_project(ctx.project_id)
     if record is not None and record.purged_at:
-        raise HTTPException(status_code=400, detail="Purged projects cannot be restored.")
+        raise HTTPException(409, detail={"code": "project_already_purged"})
     return await _set_project_status(ctx, "active", audit_action="project.restore")
 
 
@@ -1154,7 +1194,7 @@ async def purge_project(
     user: dict = Depends(require_scope("projects:purge")),
 ):
     """永久删除项目目录；只允许对已进入回收站的项目执行。"""
-    ctx = await resolve_project_context(user=user, project_id=project, required_role="owner")
+    ctx = await _resolve_lifecycle_owner(user, project, cleanup=True)
     require_project_home_node(ctx, operation="purge project files")
 
     registry = get_project_registry()
@@ -1165,7 +1205,9 @@ async def purge_project(
             detail="Only deleted projects can be purged. Soft-delete first.",
         )
     if record.purged_at:
-        raise HTTPException(status_code=400, detail="Project has already been purged.")
+        raise HTTPException(409, detail={"code": "project_already_purged"})
+    if isinstance(registry, SQLiteProjectRegistry):
+        return await _purge_local_project(registry, record, ctx, project, user)
     try:
         quarantined_dirs = await detach_project_with_publications(
             record, _quarantine_project_dirs, _restore_quarantined_project_dirs,
@@ -1228,5 +1270,44 @@ async def purge_project(
             "updated_at": None,
             "episode_count": None,
             "beat_count": None,
+        },
+    }
+
+
+async def _purge_local_project(registry, record, ctx, project, user):
+    token = None
+    committed = False
+    try:
+        paths = await asyncio.to_thread(_validated_owned_dirs, record)
+        token = await registry.claim_lifecycle(ctx.project_id, "purge", paths)
+        isolated = await detach_project_with_publications(
+            record, lambda _record: registry.isolate_purge(ctx.project_id, token),
+            lambda _paths: None, validate=_validated_owned_dirs,
+        )
+        record = await registry.commit_purge(ctx.project_id, token)
+        committed = True
+    except ProjectLifecycleConflict as exc:
+        raise HTTPException(409, detail={"code": exc.code}) from exc
+    except ProjectStorageOwnershipError as exc:
+        raise HTTPException(500, detail="Project files failed ownership validation.") from exc
+    finally:
+        if token is not None and not committed:
+            await registry.release_lifecycle(ctx.project_id, token, restore=True)
+    state_path = Path(record.state_dir).resolve(strict=False)
+    quarantine_state = dict(isolated).get(state_path, state_path)
+    try:
+        await chat_service.delete_codex_project_threads(
+            str(user["username"]), ctx.project_name, project_state_dir=quarantine_state,
+        )
+        await registry.cleanup_purged_project(ctx.project_id)
+    except Exception:
+        logger.warning("Permanent project cleanup is pending", exc_info=True)
+    await emit_project_audit(action="project.purge", ctx=ctx, metadata={"status": "deleted"})
+    return {
+        "ok": True,
+        "data": {
+            "name": project, "status": "deleted", "purged_at": record.purged_at,
+            "deleted_at": None, "archived_at": None, "updated_at": None,
+            "episode_count": None, "beat_count": None,
         },
     }

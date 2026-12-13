@@ -50,7 +50,7 @@ describe('StoryChoiceEditor 渲染不触发无限重渲染', () => {
   it('试玩只显示反馈，不写回画布或触发玩家事件', () => {
     const update = vi.spyOn(useCanvasStore.getState(), 'updateStoryChoiceEdgeData');
     const storyEvent = vi.fn();
-    window.addEventListener('dramaclaw:story', storyEvent);
+    window.addEventListener('reelforge:story', storyEvent);
     render(<StoryChoiceEditor edgeId="e1" sourceNodeId="v1" choiceText="周末跑山"
       interaction={{ presentation: 'object-anchor', trigger: 'click', anchor: { x: .5, y: .5 } }} variables={[]} />);
     fireEvent.click(screen.getByRole('button', { name: 'canvas.story.testInteraction' }));
@@ -61,7 +61,7 @@ describe('StoryChoiceEditor 渲染不触发无限重渲染', () => {
     expect(storyEvent).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'canvas.story.editPosition' }));
     expect(screen.getByLabelText('canvas.story.interactionPickAnchor')).toBeInTheDocument();
-    window.removeEventListener('dramaclaw:story', storyEvent);
+    window.removeEventListener('reelforge:story', storyEvent);
   });
 
   it('在编辑时提示越界选项区域', () => {

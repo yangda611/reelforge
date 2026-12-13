@@ -2,6 +2,7 @@
 // Copyright (c) 2026 ClaymoreLab
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import i18n from "@/i18n";
 import { useTaskCenterStore } from "@/task-center/store";
 import { TaskLogs } from "./task-logs";
 import { TaskActions } from "./task-actions";
@@ -30,7 +31,7 @@ export function formatLocalTaskTime(value?: string | null): string {
     second: "2-digit",
     hour12: false,
   }).format(date);
-  return `${formatted}（本地时间）`;
+  return i18n.t("taskCenter.detail.localTimeSuffix", { time: formatted });
 }
 
 function stringField(value: unknown, key: string): string {

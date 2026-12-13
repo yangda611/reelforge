@@ -15,6 +15,7 @@ from novelvideo.config import (
     get_newapi_text_pydantic_model,
 )
 from novelvideo.cognee.screenplay_normalizer import clean_scene_name_and_time
+from novelvideo.i18n_message import lmsg
 from novelvideo.model_gateway_runtime import model_gateway_output_retries
 from novelvideo.models import (
     NarrationScript,
@@ -939,7 +940,13 @@ class LiteralScriptWritingWorkflow:
                     )
                 previous_beat.estimated_duration += line_duration
                 log(
-                    f"[Literal] 行 {content_index}/{total} -> 延续 Beat {previous_beat.beat_number}"
+                    lmsg(
+                        "tasks.log.literal.continueBeat",
+                        f"[Literal] 行 {content_index}/{total} -> 延续 Beat {previous_beat.beat_number}",
+                        index=content_index,
+                        total=total,
+                        beatNumber=previous_beat.beat_number,
+                    )
                 )
             else:
                 beats.append(
@@ -956,7 +963,15 @@ class LiteralScriptWritingWorkflow:
                         estimated_duration=line_duration,
                     )
                 )
-                log(f"[Literal] 行 {content_index}/{total} -> 新 Beat {audio_type}")
+                log(
+                    lmsg(
+                        "tasks.log.literal.newBeat",
+                        f"[Literal] 行 {content_index}/{total} -> 新 Beat {audio_type}",
+                        index=content_index,
+                        total=total,
+                        audioType=audio_type,
+                    )
+                )
 
             identities_in_beat = re.findall(r"\{\{(.+?)\}\}", visual_description)
             for identity_id in identities_in_beat:

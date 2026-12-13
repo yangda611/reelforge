@@ -14,7 +14,7 @@ describe("freezone chat scope cache", () => {
   });
 
   it("initializes a new agent with an empty message cache and no active turn", () => {
-    const oldScopeKey = "supertale:project:project-a:freezone:canvas-a:agent:agent-old";
+    const oldScopeKey = "reelforge:project:project-a:freezone:canvas-a:agent:agent-old";
     window.localStorage.setItem(
       superChatMessageCacheKeyForTest(oldScopeKey),
       JSON.stringify({
@@ -25,7 +25,7 @@ describe("freezone chat scope cache", () => {
 
     const newScopeKey = initializeEmptyFreezoneAgentChatForTest("project-a", "canvas-a", "agent-new", 2000);
 
-    expect(newScopeKey).toBe("supertale:project:project-a:freezone:canvas-a:agent:agent-new");
+    expect(newScopeKey).toBe("reelforge:project:project-a:freezone:canvas-a:agent:agent-new");
     expect(JSON.parse(window.localStorage.getItem(superChatMessageCacheKeyForTest(newScopeKey)) || "null")).toEqual({
       updatedAt: 2000,
       messages: [],

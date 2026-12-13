@@ -1,15 +1,19 @@
 """小说上传 & 导入端点。"""
 
+import asyncio
 import logging
 import os
 import shutil
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any
 
 import anyio
 from anyio.lowlevel import RunVar
-from fastapi import APIRouter, Depends, File, Form, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse
+from novelvideo.novel_uploads import freeze_novel_upload, resolve_novel_upload
 
 from novelvideo.api.auth import get_api_user, require_scope
 from novelvideo.api.chapter_preview import (
@@ -39,7 +43,7 @@ from novelvideo.utils.document_parsers import (
     supported_novel_extensions_label,
 )
 from novelvideo.utils.screenplay_quality import build_import_format_check
-from novelvideo.utils.async_ops import run_sync_bounded
+from novelvideo.utils.async_ops import run_sync_bounded, wait_for_task_completion
 from novelvideo.utils.upload_safety import (
     MAX_NOVEL_IMPORT_BYTES,
     MAX_NOVEL_UPLOAD_BYTES,
@@ -49,6 +53,7 @@ from novelvideo.utils.upload_safety import (
     is_safe_upload_target,
     sanitize_upload_filename,
     stream_to_file_with_limit,
+    upload_limit_detail,
 )
 
 logger = logging.getLogger("novelvideo.api.ingest")
@@ -143,14 +148,17 @@ def _format_file_size_limit(limit_bytes: int) -> str:
 
 def _file_too_large_response(
     limit_bytes: int = MAX_NOVEL_UPLOAD_BYTES,
-) -> dict:
+    observed_bytes: int | None = None,
+) -> JSONResponse:
     limit_label = _format_file_size_limit(limit_bytes)
-    return {
+    error = f"文件超过 {limit_label} 上限，请压缩文件或拆分正文后重新上传。"
+    return JSONResponse(status_code=413, content={
+        "detail": upload_limit_detail("file", limit_bytes, observed_bytes, error=error),
         "ok": False,
-        "error": f"文件超过 {limit_label} 上限，请压缩文件或拆分正文后重新上传。",
+        "error": error,
         "error_type": "file_too_large",
         "data": {"limit_bytes": limit_bytes},
-    }
+    })
 
 
 def _text_too_large_response(
@@ -178,7 +186,8 @@ def _upload_novel_sync(
     project_dir: Path,
     state_dir: str | Path,
     spine_template: str | None,
-) -> dict:
+    cancelled: threading.Event,
+) -> dict | JSONResponse:
     """Stage, parse, preview, and atomically persist one novel upload."""
 
     uploads_dir = project_dir / "uploads"
@@ -211,8 +220,8 @@ def _upload_novel_sync(
             size = stream_to_file_with_limit(
                 upload_stream, staged_path, max_bytes=byte_limit
             )
-        except UploadTooLargeError:
-            return _file_too_large_response(byte_limit)
+        except UploadTooLargeError as exc:
+            return _file_too_large_response(byte_limit, exc.observed_bytes)
 
         data = {"filename": safe_name, "size": size}
         try:
@@ -262,6 +271,11 @@ def _upload_novel_sync(
             }
 
         try:
+            if cancelled.is_set():
+                raise HTTPException(400, "Upload disconnected")
+            upload_id, digest, _frozen = freeze_novel_upload(
+                project_dir, staged_path, safe_name, max_bytes=byte_limit,
+            )
             os.replace(staged_path, dest)
         except OSError:
             logger.exception(
@@ -270,6 +284,7 @@ def _upload_novel_sync(
             return {"ok": False, "error": "保存上传文件失败"}
 
         data.update(preview)
+        data.update(upload_id=upload_id, sha256=digest)
         data["format_check"] = format_check
         return {"ok": True, "data": data}
     finally:
@@ -290,11 +305,13 @@ async def upload_novel(
     file: UploadFile = File(...),
     spine_template: Annotated[str | None, Form()] = None,
     user: dict = Depends(get_api_user),
+    request: Request = None,
 ):
     """上传小说文件到项目的 uploads/ 目录。"""
     logger.info("[%s] upload_novel: %s", project, file.filename)
     resolved = await resolve_project_scope(project, user, required_role="editor")
-    return await _run_ingest_upload_operation(
+    cancelled = threading.Event()
+    worker = asyncio.create_task(_run_ingest_upload_operation(
         _upload_novel_sync,
         project=project,
         upload_stream=file.file,
@@ -302,7 +319,26 @@ async def upload_novel(
         project_dir=Path(resolved.project_dir),
         state_dir=resolved.state_dir,
         spine_template=spine_template,
-    )
+        cancelled=cancelled,
+    ))
+
+    async def watch_disconnect() -> None:
+        while True:
+            if (await request.receive())["type"] == "http.disconnect":
+                cancelled.set()
+                return
+
+    watcher = asyncio.create_task(watch_disconnect()) if request is not None else None
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError as exc:
+        cancelled.set()
+        await wait_for_task_completion(worker, exc)
+        raise
+    finally:
+        if watcher is not None:
+            watcher.cancel()
+            await asyncio.gather(watcher, return_exceptions=True)
 
 
 @router.post("/projects/{project}/ingest/start")
@@ -315,27 +351,36 @@ async def start_ingest(
     ctx = resolved.ctx
     project_dir = resolved.project_dir
     uploads_dir = project_dir / "uploads"
-    safe_name = sanitize_upload_filename(body.filename)
-    if safe_name != body.filename or not is_safe_upload_target(uploads_dir, safe_name):
-        return {"ok": False, "error": "非法文件名"}
+    if body.upload_id:
+        try:
+            novel_path, digest = await asyncio.to_thread(
+                resolve_novel_upload, project_dir, body.upload_id,
+            )
+        except (OSError, ValueError):
+            return {"ok": False, "error_type": "upload_not_found", "error": "小说上传已失效"}
+        safe_name = novel_path.name
+        upload_id = body.upload_id
+        if body.filename and body.filename != safe_name:
+            return {"ok": False, "error": "上传编号与文件名不匹配"}
+    else:
+        safe_name = sanitize_upload_filename(body.filename)
+        if safe_name != body.filename or not is_safe_upload_target(uploads_dir, safe_name):
+            return {"ok": False, "error": "非法文件名"}
+        novel_path = uploads_dir / safe_name
     if not is_supported_novel_path(safe_name):
         return _unsupported_format_response(safe_name)
-    novel_path = uploads_dir / safe_name
 
     # Historical projects may only retain the canonical, already-parsed
     # ``novel.txt`` and have no original file under ``uploads/``.  Preserve a
     # durable copy before queuing the rebuild: the Cognee rebuild deliberately
     # removes the canonical marker early, so passing that marker itself to the
     # worker would make a failed rebuild impossible to retry.
+    historical_source = False
     if not novel_path.exists() and safe_name == "novel.txt":
         imported_novel_path = project_dir / "novel.txt"
         if imported_novel_path.is_file():
-            uploads_dir.mkdir(parents=True, exist_ok=True)
-            try:
-                shutil.copy2(imported_novel_path, novel_path)
-            except OSError:
-                logger.exception("[%s] failed to preserve legacy novel source", project)
-                return {"ok": False, "error": "无法保存历史原文，请重新上传后再导入"}
+            novel_path = imported_novel_path
+            historical_source = True
 
     if not novel_path.exists():
         return {"ok": False, "error": f"File '{body.filename}' not found in uploads/"}
@@ -346,9 +391,30 @@ async def start_ingest(
         MAX_STRUCTURED_NOVEL_IMPORT_CHARS if structured else MAX_NOVEL_IMPORT_CHARS
     )
     try:
-        if novel_path.stat().st_size > byte_limit:
-            return _file_too_large_response(byte_limit)
-    except OSError:
+        if not body.upload_id:
+            upload_id, digest, novel_path = await asyncio.to_thread(
+                freeze_novel_upload, project_dir, novel_path, safe_name, max_bytes=byte_limit,
+            )
+        if historical_source:
+            def preserve_alias() -> None:
+                alias = uploads_dir / safe_name
+                staged = create_staged_upload_file(uploads_dir, suffix=".tmp", destination=alias)
+                try:
+                    shutil.copyfile(novel_path, staged)
+                    try:
+                        os.link(staged, alias)
+                    except FileExistsError:
+                        pass
+                finally:
+                    staged.unlink(missing_ok=True)
+
+            await asyncio.to_thread(preserve_alias)
+        size = novel_path.stat().st_size
+        if size > byte_limit:
+            return _file_too_large_response(byte_limit, size)
+    except UploadTooLargeError as exc:
+        return _file_too_large_response(byte_limit, exc.observed_bytes)
+    except (OSError, ValueError):
         logger.warning("[%s] failed to stat uploaded novel", project, exc_info=True)
         return {"ok": False, "error": "无法读取上传文件，请重新上传后再导入"}
 
@@ -428,7 +494,7 @@ async def start_ingest(
     }
     # Persist the exact source used by this import. The ingest page can then
     # rebuild from the existing upload without forcing the user to upload again.
-    project_config_updates = {"ingest_source_filename": safe_name}
+    project_config_updates = {"ingest_source_filename": safe_name, "ingest_source_upload_id": upload_id}
     if body.spine_template is not None:
         if not body.rebuild:
             return {"ok": False, "error": "项目类型只能在重新导入时修改"}
@@ -451,6 +517,8 @@ async def start_ingest(
             episode=0,
             payload={
                 "novel_path": str(novel_path),
+                "upload_id": upload_id,
+                "sha256": digest,
                 "config": config,
                 "billing": {
                     "billable_chars": billable_chars,
@@ -466,6 +534,7 @@ async def start_ingest(
             "backend": queued.backend,
             "queue": queued.queue,
             "message": f"导入任务已进入队列: {safe_name}",
+            "upload_id": upload_id,
         }
 
     return {"ok": False, "error": "导入需要 project context"}

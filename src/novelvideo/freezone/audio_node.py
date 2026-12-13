@@ -238,11 +238,12 @@ def _atomic_voice_write(path: Path, content: bytes) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
-        directory_fd = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
+        if os.name != "nt":
+            directory_fd = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
     finally:
         Path(temporary).unlink(missing_ok=True)
 
@@ -376,9 +377,11 @@ def resolve_user_audio_voice(
 
 def _duration_ms(audio_path: Path) -> int:
     try:
+        from novelvideo.utils.ffmpeg import media_tool_command
+
         result = subprocess.run(
             [
-                "ffprobe",
+                media_tool_command("ffprobe"),
                 "-v",
                 "error",
                 "-show_entries",

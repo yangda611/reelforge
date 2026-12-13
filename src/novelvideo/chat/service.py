@@ -5536,7 +5536,7 @@ async def _stream_assistant_reply_hermes(
                 continue
             if event.type == "turn_completed":
                 turn_disposition = str(
-                    event.disposition or event.status or turn_disposition
+                    getattr(event, "disposition", None) or event.status or turn_disposition
                 )
                 await on_event(
                     runtime_event_mapper.lifecycle_event(event)
@@ -5728,7 +5728,9 @@ async def _stream_assistant_reply_hermes(
                 ):
                     continue
                 assistant_text = _completion_text_or_existing(
-                    event.text, assistant_text, disposition=event.disposition
+                    event.text,
+                    assistant_text,
+                    disposition=getattr(event, "disposition", None),
                 )
 
         assistant_text = _strip_freezone_tool_lifecycle_failure_text(
@@ -6175,7 +6177,9 @@ async def _stream_assistant_reply_codex(
                     await turn_operation.submitted_to_agent()
                 continue
             if event.type == "egress_disposition":
-                turn_disposition = str(event.disposition or _DEFAULT_TURN_DISPOSITION)
+                turn_disposition = str(
+                    getattr(event, "disposition", None) or _DEFAULT_TURN_DISPOSITION
+                )
                 continue
             if event.type == "thread_started":
                 codex_thread_id = str(event.thread_id or "").strip() or None
@@ -6209,7 +6213,7 @@ async def _stream_assistant_reply_codex(
                 continue
             if event.type == "turn_completed":
                 turn_disposition = str(
-                    event.disposition or event.status or turn_disposition
+                    getattr(event, "disposition", None) or event.status or turn_disposition
                 )
                 await on_event(
                     runtime_event_mapper.lifecycle_event(event)

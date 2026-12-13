@@ -65,7 +65,7 @@ def test_mainline_does_not_load_or_register_story_handlers(mainline, monkeypatch
 
 @pytest.mark.parametrize("name", sorted(STORY_ONLY_TOOLS))
 async def test_mainline_rejects_direct_story_tool_call(mainline, name):
-    with pytest.raises(ValueError, match="unknown DramaClaw tool"):
+    with pytest.raises(ValueError, match="unknown ReelForge tool"):
         await dramaclaw_mcp.call_tool(name, {})
 
 

@@ -46,7 +46,15 @@
       "title": "Không tải được trang",
       "description": "Hãy tải lại trang và thử lại."
     },
-    "versionUpdate": {},
+    "versionUpdate": {
+      "introBody": "Biến tiểu thuyết hoặc ý tưởng thành phim ngắn: nhập tài liệu tại Nguồn truyện, tạo kịch bản và storyboard trên Freezone, rồi ghép và xuất thành phẩm.",
+      "introStart": "Bắt đầu sáng tạo",
+      "introStep1": "Nguồn truyện: Tải lên tiểu thuyết hoặc dán văn bản",
+      "introStep2": "Freezone: Bắt đầu từ mẫu để tạo kịch bản và storyboard",
+      "introStep3": "Ghép phim: Xuất video hoàn chỉnh",
+      "introTitle": "Chào mừng đến với ReelForge",
+      "introTagline": "Biến tiểu thuyết hoặc ý tưởng thành phim ngắn"
+    },
     "logoHomeTooltip": "Bấm để quay về trung tâm quản lý dự án"
   },
   "loginCinematic": {
@@ -305,7 +313,8 @@
     "hero": {
       "subtitle": "Từ tiểu thuyết tới bản phim hoàn chỉnh: lên kế hoạch tập, thiết kế nhân vật, storyboard, khung đầu, tạo video và dựng bản cuối. Luồng chính đi qua dây chuyền từng bước, còn canvas bày cùng khối công việc đó dưới dạng sơ đồ node — cả hai dùng chung một bộ asset. Bản desktop lo phần media trên máy, các lần render dài và tự cập nhật.",
       "note": "Bộ cài tải thẳng từ CDN và tự cập nhật — cài một lần là xong.",
-      "history": "Các bản phát hành cũ cho mọi nền tảng có tại"
+      "history": "Các bản phát hành cũ cho mọi nền tảng có tại",
+      "manifestUnavailable": "Danh sách phát hành máy tính tạm thời không khả dụng. Nhấn nút để mở GitHub Releases."
     },
     "platform": {
       "detected": "Hệ điều hành của bạn",
@@ -325,7 +334,8 @@
         "arch": "x64",
         "requirement": "Windows 10 trở lên",
         "cta": "Tải cho Windows"
-      }
+      },
+      "fallbackCta": "Mở GitHub Releases"
     },
     "preview": {
       "eyebrow": "Giao diện",
@@ -369,14 +379,16 @@
         "windowsValue": "10+ · x64",
         "autoUpdate": "Tự cập nhật",
         "autoUpdateValue": "Đang bật",
-        "license": "Giấy phép"
+        "license": "Giấy phép",
+        "unavailable": "Không khả dụng"
       },
       "checksum": {
         "label": "SHA-512",
         "note": "dạng base64, mỗi dòng ứng với bộ cài của nền tảng ở trên",
         "copy": "Sao chép",
         "copied": "Đã sao chép",
-        "pending": "Đang kiểm tra"
+        "pending": "Đang kiểm tra",
+        "unavailable": "Không khả dụng (xem tại GitHub Releases)"
       }
     },
     "changelog": {
@@ -496,6 +508,10 @@
       },
       "setPassword": "Đặt mật khẩu",
       "languagePortuguese": "Português"
+    },
+    "settingsWarningTooltip": {
+      "gateway": "Chưa cấu hình mô hình và kênh",
+      "mediaStorage": "Chưa cấu hình lưu trữ phương tiện: ảnh tham chiếu nhân vật và tính năng tạo ảnh từ ảnh sẽ thất bại"
     }
   },
   "organization": {
@@ -520,6 +536,10 @@
     }
   },
   "aiAssistant": {
+    "stoppingTurn": "Đang dừng…",
+    "stopUnconfirmed": "Máy chủ chưa xác nhận đã dừng.",
+    "checkStopStatus": "Kiểm tra trạng thái",
+    "retryStop": "Thử dừng lại",
     "clearChat": {
       "title": "Xóa cuộc trò chuyện này?",
       "description": "Lịch sử trò chuyện này sẽ bị xóa. Tin nhắn tiếp theo sẽ bắt đầu ngữ cảnh Agent mới. Canvas, dự án và các cuộc trò chuyện khác không bị ảnh hưởng. Tác vụ tạo đang chạy sẽ tiếp tục.",
@@ -673,7 +693,10 @@
     "waitingStageElapsed": "{{label}} · {{seconds}} giây",
     "waitingStageVeryLong": "Vẫn đang xử lý: {{label}} · {{seconds}} giây",
     "reconnectingAgent": "Đang kết nối lại với Xia Director",
-    "canvasReferenceOnlyPrompt": "Hãy tiếp tục từ node đã chọn trên canvas."
+    "canvasReferenceOnlyPrompt": "Hãy tiếp tục từ node đã chọn trên canvas.",
+    "runtimeMissing": "Không tìm thấy môi trường chạy trợ lý cục bộ (Codex). Vui lòng tải xuống/cài đặt trong Cài đặt.",
+    "runtimeMissingAction": "Đến Cài đặt để cài",
+    "runtimeMissingShort": "Thiếu môi trường chạy trợ lý"
   },
   "freezone": {
     "chat": {
@@ -1211,6 +1234,14 @@
         "title": "Xung đột khi lưu canvas",
         "detail": "Canvas này đã bị đổi ở cửa sổ khác hoặc bởi người khác. Làm mới sẽ bỏ những thay đổi chưa lưu trên máy bạn; lưu thành bản sao thì giữ lại canvas hiện tại.",
         "snapshotHint": "Thay đổi chưa lưu của bạn đang được giữ tạm trong trình duyệt — tải bản sao lưu về trước khi quyết định có làm mới hay không.",
+        "saveFailedTitle": "Không thể lưu canvas",
+        "loadFailedTitle": "Không thể tải canvas",
+        "retrySave": "Lưu lại",
+        "keepEditing": "Tiếp tục chỉnh sửa",
+        "discardAndReload": "Bỏ thay đổi và tải lại",
+        "confirmDiscard": "Bỏ các thay đổi cục bộ và mở phiên bản trên máy chủ?",
+        "reloadFailed": "Không thể tải phiên bản máy chủ. Bản nháp vẫn còn.",
+        "exportLegacy": "Xuất bản sao cục bộ cũ",
         "refresh": "Làm mới",
         "saveCopy": "Lưu thành bản sao",
         "savingCopy": "Đang lưu...",
@@ -1651,7 +1682,12 @@
     "tasks": "Trung tâm tác vụ",
     "taskCenter": "Trung tâm tác vụ",
     "aiAssistant": "Xia Director",
-    "freezone": "Freezone"
+    "freezone": "Freezone",
+    "aiAssistantHint": "Xia Director — Trợ lý AI",
+    "assetsHint": "Thư viện asset — Tài nguyên",
+    "episodesHint": "Studio Tập phim — Cảnh quay / Storyboard",
+    "ingestHint": "Nguồn truyện — Nhập tài liệu",
+    "stylesHint": "Phong cách hình ảnh — Thiết lập phong cách"
   },
   "characters": {
     "title": "Nhân vật",
@@ -2142,6 +2178,7 @@
     "loginMethod": "Chọn phương thức đăng nhập"
   },
   "project": {
+    "noSwitchableProjects": "Không có dự án nào để chuyển sang.",
     "create": "Tạo dự án",
     "createCard": "Dự án mới",
     "actionsLabel": "Thao tác với dự án",
@@ -2328,7 +2365,10 @@
       "owner": "Chủ sở hữu"
     },
     "pikoWorldEntry": "Vào Thế giới Piko Piko",
-    "pikoWorldEntryDragHint": "Nhấp để vào Thế giới Piko Piko; giữ và kéo để di chuyển"
+    "pikoWorldEntryDragHint": "Nhấp để vào Thế giới Piko Piko; giữ và kéo để di chuyển",
+    "gatewayProbeAuthInvalid": "Khóa API cổng kết nối không hợp lệ. Vui lòng thay đổi tại Cài đặt -> Mô hình & Kênh.",
+    "gatewayProbeAuthInvalidAction": "Thay đổi trong Cài đặt",
+    "gatewayProbeUnreachable": "Tạm thời không thể kết nối đến cổng. Vui lòng kiểm tra mạng và thử lại."
   },
   "assets": {
     "common": {
@@ -2522,6 +2562,8 @@
     "yearsAgo": "{{count}} năm trước"
   },
   "common": {
+    "queryLoadFailed": "Không thể tải dữ liệu.",
+    "queryRefreshFailed": "Không thể làm mới. Đang hiển thị dữ liệu đã tải lần trước.",
     "loading": "Đang tải...",
     "back": "Quay lại",
     "error": "Đã có lỗi xảy ra",
@@ -2839,7 +2881,8 @@
           "fix": "Nếu đây là văn xuôi tiểu thuyết, hãy đổi loại dự án sang Có lời dẫn. Nếu là kịch bản, hãy bổ sung các dòng đầu cảnh."
         }
       }
-    }
+    },
+    "startHint": "Vui lòng tải lên tệp hoặc dán văn bản trước"
   },
   "video": {
     "voiceSelect": "Giọng đọc",
@@ -3103,7 +3146,8 @@
       },
       "logs": {
         "placeholder": "Chưa có log nào."
-      }
+      },
+      "localTimeSuffix": "{{time}} (giờ địa phương)"
     },
     "io": {
       "background": "Nền",
@@ -3158,7 +3202,8 @@
       "generationComplete": "Hoàn tất",
       "progress": "Tiến độ {{percent}}%",
       "openHint": "Bấm để mở",
-      "closeHint": "Bấm để thu gọn"
+      "closeHint": "Bấm để thu gọn",
+      "connectingSlow": "Kết nối lần đầu có thể mất vài giây, vui lòng chờ"
     },
     "title": "Trung tâm tác vụ",
     "toast": {
@@ -3284,7 +3329,12 @@
       "sourceTextLabel": "Văn bản nguồn của clip",
       "sourceTextLabelNarrated": "Bản AI viết lại / bản gốc",
       "sourceTextLabelDrama": "Bản gốc",
-      "sourceTextMeta": "Chỉnh sửa tự động lưu, tổng cộng {{count}} dòng",
+      "sourceTextMeta": "Tự lưu khi rời ô nhập · {{count}} ký tự",
+      "paragraphCount": "{{count}} đoạn",
+      "leaveDraftTitle": "Văn bản nguồn chưa lưu",
+      "leaveDraftPrompt": "Lưu thay đổi văn bản nguồn trước khi rời tập này?",
+      "discardAndLeave": "Bỏ thay đổi và tiếp tục",
+      "saveAndLeave": "Lưu và tiếp tục",
       "sourceTextPlaceholder": "Thêm văn bản nguồn của tập phim dùng để tạo clip theo từng dòng.",
       "sourceTextPlaceholderNarrated": "Bấm AI viết lại để tạo lời dẫn, hoặc sửa bản gốc trước khi tạo kịch bản.",
       "sourceTextPlaceholderDrama": "Bản gốc được dùng để tạo kịch bản và có thể sửa trực tiếp.",
@@ -3776,7 +3826,23 @@
         "allVideosReady": "Tất cả clip trong tập này đã có video",
         "videosEnqueued": "Đã đưa {{count}} video clip vào hàng đợi",
         "videosDeferredSuffix": ", tạm hoãn {{count}} clip do đầy hàng đợi",
-        "videosErrorsSuffix": ", {{count}} clip lỗi kiểm tra trước"
+        "videosErrorsSuffix": ", {{count}} clip lỗi kiểm tra trước",
+        "feedbackAllReady": "Tất cả {{count}} phân cảnh đã chọn đều đã sẵn sàng",
+        "bucketSeparator": "; ",
+        "bucketReady": "{{count}} đã sẵn sàng",
+        "bucketEnqueued": "{{count}} đã xếp hàng",
+        "bucketDeferred": "{{count}} bị hoãn do giới hạn hàng đợi, cần gửi lại sau",
+        "bucketFailed": "{{count}} thất bại",
+        "bucketInvalid": "{{count}} không hợp lệ",
+        "feedbackPartialTitle": "Một số phân cảnh gửi thất bại",
+        "issueItemFailed": "Phân cảnh #{{beat}} thất bại: {{reason}}",
+        "issueItemInvalid": "Phân cảnh #{{beat}} không hợp lệ: {{reason}}",
+        "invalidReasonDefault": "Phân cảnh không thể gửi",
+        "retryFailedCount": "Chỉ thử lại mục thất bại ({{count}})",
+        "capacityLimitedTitle": "Hàng đợi video đã đạt giới hạn",
+        "capacityLimitedFallback": "Hàng đợi tạo video hiện đã đầy. Vui lòng thử lại sau.",
+        "capacityLimitedBeats": "Chưa xếp hàng: {{beats}}",
+        "submissionUnconfirmed": "Kết quả gửi chưa được xác nhận. Hãy kiểm tra trạng thái tác vụ trước khi thử lại."
       },
       "verify": {
         "notRun": "Chưa chạy",
@@ -3855,7 +3921,17 @@
       "blockerSubtitle": "Các clip sau vẫn còn thiếu asset. Hãy hoàn thiện chúng trước khi dựng.",
       "missingItemSeparator": ", ",
       "missingItems": "Còn thiếu: {{items}}",
-      "beatLabel": "Clip"
+      "beatLabel": "Clip",
+      "prefSaving": "Đang lưu…",
+      "prefSaveRollback": "Lưu thất bại, đã khôi phục cài đặt trước đó",
+      "prefSaveRetry": "Thử lại",
+      "missingClipsError": "Thiếu video phân cảnh ({{beats}}). Vui lòng hoàn thành trước khi ghép.",
+      "missingClipsGeneric": "Thiếu một số video phân cảnh, không thể ghép.",
+      "previousFinalPreserved": "Đã giữ lại video thành phẩm trước đó",
+      "subtitleStatusApplied": "Đã ghi phụ đề",
+      "subtitleStatusNoCues": "Không có phụ đề khả dụng",
+      "subtitleStatusNoCuesNotice": "Không tìm thấy phụ đề khả dụng cho tập này; đã xuất video không phụ đề.",
+      "subtitleStatusDisabled": "Đã tắt phụ đề"
     },
     "gate": {
       "scriptIdentitiesRequired": "Tập này chưa lên kế hoạch tạo hình nào. Hãy chọn tạo hình nhân vật ở bảng nguồn trước.",
@@ -3981,6 +4057,56 @@
       "batchNoStartable": "Tất cả các tập đều đang chạy, chờ duyệt hoặc đã xong",
       "batchStartedToast": "Đã khởi chạy song song tự động 2 giai đoạn cho {{count}} tập",
       "batchStartButton": "Chạy các tập chưa xong ({{count}})"
+    },
+    "scriptBeatPreview": {
+      "assetKind": {
+        "identity": "Nhân vật",
+        "scene": "Cảnh",
+        "prop": "Đạo cụ",
+        "voice": "Giọng nói",
+        "first_frame": "Khung hình đầu"
+      },
+      "batchFillMissingPrompts": "Bổ sung prompt còn thiếu ({{count}})",
+      "batchGeneratingPrompts": "Đang cập nhật hàng loạt...",
+      "batchRegenPrompts": "Cập nhật hàng loạt prompt video",
+      "durationAssessmentTitle": "[Đánh giá thời lượng]",
+      "constraintSatisfied": "Đạt ràng buộc",
+      "languageLabel": "Ngôn ngữ: ",
+      "defaultLanguage": "Tiếng Phổ thông",
+      "segmentConstraintLabel": "Giới hạn phân đoạn: ",
+      "maxSegmentSeconds": "Tối đa {{seconds}} giây mỗi đoạn",
+      "segmentsTotalLabel": "Phân đoạn / Tổng: ",
+      "segmentsTotalValue": "{{segments}} đoạn / {{seconds}} giây",
+      "styleRatioLabel": "Phong cách / Tỷ lệ: ",
+      "defaultStyle": "Mặc định",
+      "assetManifestTitle": "[Danh sách chuẩn bị tài nguyên]",
+      "assetReady": "Sẵn sàng",
+      "assetPending": "Chờ liên kết",
+      "segmentLabel": "Đoạn {{number}}",
+      "segmentLabelWithTitle": "Đoạn {{number}} | {{title}}",
+      "shotCountBadge": "{{count}} cảnh quay",
+      "plannedDurationBadge": "Dự kiến {{seconds}} giây",
+      "promptReady": "Prompt sẵn sàng",
+      "promptPending": "Chờ tạo prompt",
+      "syncingPrompt": "Đang cập nhật...",
+      "syncPrompt": "Cập nhật prompt video",
+      "shotTitleFallback": "Đoạn {{beat}}-Cảnh {{shot}}",
+      "editShot": "Sửa",
+      "fieldSubTitle": "Tiêu đề phụ",
+      "fieldPlannedSeconds": "Số giây dự kiến",
+      "fieldShotScale": "Cỡ cảnh",
+      "fieldCameraAngle": "Góc máy",
+      "fieldCameraMotion": "Chuyển động máy",
+      "fieldShotContent": "Nội dung cảnh quay",
+      "fieldSpokenText": "Lời thoại / Độc thoại nội tâm (giữ nguyên văn)",
+      "cancelEdit": "Hủy",
+      "saveShot": "Lưu cảnh quay",
+      "shotBasicInfoLabel": "Thông tin cơ bản: ",
+      "plannedSecondsShort": "Dự kiến {{seconds}} giây",
+      "defaultShotScale": "Trung cảnh",
+      "defaultCameraAngle": "Ngang tầm mắt",
+      "defaultCameraMotion": "Máy tĩnh",
+      "shotContentLabel": "Nội dung cảnh: "
     }
   },
   "audioType": {
@@ -5382,6 +5508,29 @@
       "flagOff": "Tắt",
       "makeStory": "Tạo câu chuyện tương tác",
       "noVariablesHint": "Thêm biến trong mục 'Các biến' (ở đầu nhóm) trước khi thiết lập điều kiện / hiệu ứng"
+    },
+    "templatePicker": {
+      "blank": "Canvas trống",
+      "blankDesc": "Bắt đầu trống và tự xây dựng theo ý bạn",
+      "groupLabel": "Kịch bản -> Trình tạo kịch bản",
+      "novel": "Phim ngắn chuyển thể tiểu thuyết",
+      "novelDesc": "Nhập từ tiểu thuyết, chốt kịch bản rồi tạo storyboard",
+      "original": "Phim ngắn kịch bản gốc",
+      "originalDesc": "Viết từ kịch bản trống rồi tạo storyboard",
+      "subtitle": "Chọn một điểm bắt đầu với nút Kịch bản và Trình tạo kịch bản đã được bố trí sẵn",
+      "title": "Bắt đầu từ mẫu",
+      "novelNodeName": "Chuyển thể tiểu thuyết · Kịch bản",
+      "novelPrompt": "Chuyển thể Chương 1 tiểu thuyết đã nhập thành Tập 1 phim ngắn: giữ xung đột cốt lõi, chia thành 10 cảnh quay, mỗi cảnh mô tả ngắn gọn hình ảnh, nhân vật và lời thoại.",
+      "originalNodeName": "Kịch bản gốc",
+      "originalPrompt": "Viết kịch bản phim ngắn 1 phút: đêm mưa, nhà ga cũ, một lá thư đến muộn. Viết tóm tắt cốt truyện trước rồi chia thành 10 cảnh quay.",
+      "storyboardGenNodeName": "Trình tạo kịch bản"
+    },
+    "vision": {
+      "overviewLabel": "Tổng quan trực quan canvas"
+    },
+    "chatCommands": {
+      "clearCanvas": "Xóa canvas",
+      "noClearableNodes": "Không có nút hoặc liên kết thông thường nào để xóa trên canvas"
     }
   },
   "tool": {
@@ -6635,6 +6784,23 @@
     },
     "imageGenNode": {
       "billingRuleMissingSubmit": "Chưa khởi động tạo ảnh: quy tắc thanh toán chưa được cấu hình. Vui lòng liên hệ quản trị viên để thiết lập quy tắc tín dụng rồi thử lại."
+    },
+    "menuDesc": {
+      "audio": "Tạo lồng tiếng, nhạc hoặc hiệu ứng âm thanh",
+      "beatContext": "Bổ sung ngữ cảnh cốt truyện cho cảnh quay",
+      "htmlArtifact": "Tạo một tiện ích web tương tác nhỏ",
+      "image": "Tạo ảnh bằng AI hoặc chỉnh sửa từ ảnh",
+      "interactiveAd": "Cùng Xia Director tạo quảng cáo tương tác",
+      "interactiveStory": "Cùng Xia Director tạo phim tương tác",
+      "pano360Viewer": "Xem khung cảnh toàn cảnh 360°",
+      "previz": "Diễn tập bố cục và di chuyển máy quay",
+      "script": "Viết văn bản kịch bản / storyboard",
+      "textAnnotation": "Viết đoạn văn bản, ghi chú hoặc prompt",
+      "threeDWorld": "Cảnh 3D góc nhìn đạo diễn",
+      "upload": "Tải lên ảnh hoặc video làm tài nguyên",
+      "video": "Tạo hoặc chỉnh sửa đoạn video",
+      "videoBreakdown": "Phân tích video tham chiếu từng khung hình",
+      "videoCompose": "Ghép nhiều video thành một bản hoàn chỉnh"
     }
   },
   "viewer": {
@@ -7014,7 +7180,17 @@
       "clearCaptureList": "Xoá danh sách ảnh chụp",
       "captureN": "Ảnh chụp {{id}}",
       "downloadCaptureN": "Tải ảnh chụp {{id}}"
-    }
+    },
+    "zoomToolbar": "Điều khiển thu phóng",
+    "zoomOut": "Thu nhỏ",
+    "zoomIn": "Phóng to",
+    "zoomPercentLabel": "Thu phóng hiện tại {{percent}}%",
+    "resetView": "Đặt lại chế độ xem (100%)",
+    "downloadImage": "Tải xuống hình ảnh",
+    "loadingMedia": "Đang tải…",
+    "loadFailed": "Không thể tải phương tiện",
+    "retry": "Thử lại",
+    "noValidMedia": "Không có phương tiện hợp lệ để xem trước"
   },
   "split": {
     "title": "Tách ô lưới",
@@ -7064,7 +7240,8 @@
       "modes": {
         "official": "Chính thức",
         "custom": "Tuỳ chỉnh",
-        "hybrid": "Kết hợp cục bộ + chính thức"
+        "hybrid": "Kết hợp cục bộ + chính thức",
+        "officialCustom": "Cổng tùy chỉnh (Khe chính thức)"
       },
       "fields": {
         "baseUrl": "URL New API",
@@ -7091,14 +7268,17 @@
         "mediaCatalogStatus": "Phiên bản {{version}} · {{count}} model · {{source}}",
         "mediaCatalogSources": {
           "bundled": "Đi kèm app",
-          "remote": "Cập nhật trực tuyến"
+          "remote": "Cập nhật trực tuyến",
+          "gateway": "Cổng hiện tại"
         },
         "mediaCatalogAutoUpdate": "Tự động cập nhật model chính thức",
         "mediaCatalogAutoUpdateHint": "Kiểm tra và áp dụng các bản cập nhật danh mục tương thích mỗi khi mở Cài đặt.",
         "mediaCatalogCheckNow": "Kiểm tra cập nhật",
         "mediaCatalogUpdated": "Danh mục model media chính thức đã được cập nhật.",
         "mediaCatalogUpToDate": "Danh mục model media chính thức đã là mới nhất.",
-        "mediaCatalogCheckFailed": "Không kiểm tra được danh mục model media chính thức. Hãy thử lại sau."
+        "mediaCatalogCheckFailed": "Không kiểm tra được danh mục model media chính thức. Hãy thử lại sau.",
+        "mediaCatalogBundledNote": "Danh mục tích hợp của máy chủ chuyển tiếp chính thức (độc lập với cổng hiện tại)",
+        "thirdPartyNote": "Địa chỉ hiện tại không phải máy chủ chuyển tiếp chính thức; mô hình văn bản sẽ dùng mô hình nhập bên dưới."
       },
       "custom": {
         "description": "CE dùng một NewAPI cục bộ chạy trên SQLite. ReelForge sẽ tự kết nối cơ sở dữ liệu, tạo runtime token và bật kênh cục bộ.",
@@ -8390,7 +8570,20 @@
         "decision_required": "Cần quyết định",
         "unsupported": "Không hỗ trợ"
       }
-    }
+    },
+    "importModeLabel": "Chế độ nhập",
+    "modeNative": "Cài đặt nguyên bản không mất dữ liệu (Markdown Skill)",
+    "modeNativeHint": "Giữ nguyên toàn bộ SKILL.md cùng references/assets mà không nén hay chờ AI xử lý. Sau khi cài có thể gõ / trong khung chat để gọi.",
+    "modeWorkflow": "Chuyển thành quy trình Canvas (Workflow JSON)",
+    "modeWorkflowHint": "Dùng AI biên dịch thành Skill + Recipes JSON nguyên bản để nối chuỗi tạo tự động nhiều nút trên canvas.",
+    "nativeBadge": "Nguyên bản",
+    "nativeFileCount": "{{count}} tệp",
+    "nativeFilesLabel": "Tệp đã giữ lại",
+    "nativeInstalledListTitle": "Các Skill nguyên bản đã cài đặt",
+    "nativeRemoved": "Đã gỡ cài đặt Skill nguyên bản.",
+    "nativeSubmitted": "Đã cài đặt nguyên bản thành Skill. Bạn có thể gõ / trong khung chat Freezone để gọi.",
+    "recordNativeInstalled": "Đã giữ nguyên toàn bộ tài liệu. Trong khung chat, hãy nhập",
+    "removeNative": "Gỡ cài đặt"
   },
   "htmlArtifact": {
     "actionGenerate": "Tạo trang web",

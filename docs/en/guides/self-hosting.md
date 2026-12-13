@@ -36,10 +36,11 @@ Key points shared by both (defined once in `docker-compose.release.yml`, reused 
 | Item | Value | Notes |
 |---|---|---|
 | Services | `api` + `web` | No PG/Redis and no bundled gateway container |
-| Images (release) | `${DRAMACLAW_IMAGE_PREFIX:-reelforge}/...` | Pulled from Docker Hub; set `DRAMACLAW_IMAGE_PREFIX` in `.env` to use the ACR mirror (pinned tags only) |
+| Images (release) | `${DRAMACLAW_IMAGE_PREFIX:-reelforge}/reelforge` & `.../reelforge-frontend` | Unified official Docker Hub repositories; set `DRAMACLAW_IMAGE_PREFIX` in `.env` for a mirror (e.g. ACR, pinned tags only) |
 | Version (release) | `DRAMACLAW_VERSION` (api/web) | For this release, explicitly set `2.1.1` in `.env` |
 | Agent backend | `DRAMACLAW_CHAT_BACKEND` | Both source and release Compose default to `hermes` |
-| Ports | `8780:8780` (API), `8080:80` (Web) | Override host ports via `ST_API_PORT` / `ST_WEB_PORT` |
+| Host ports | `127.0.0.1:8780` (API), `127.0.0.1:8080` (Web) | Override host ports via `ST_API_PORT` / `ST_WEB_PORT` |
+| Healthchecks & stop grace | `api`: `/api/v1/config` + `35s`; `web`: `/healthz` + `15s` | `web` waits for healthy `api`; `35s` covers the backend SSE/uvicorn drain budget |
 | Enforced environment | `ST_EDITION=ce`, control-plane/Redis/Celery cleared | CE mode cannot be downgraded |
 | Data volume | `ce-data:/data` (output at `/data/output`) | Persists project databases, settings, and generated media |
 
@@ -48,6 +49,14 @@ Key points shared by both (defined once in `docker-compose.release.yml`, reused 
 > ⚠️ **Secret-type defaults (such as `PROMPT_EXPORT_PASSWORD=change_me`) must be changed.** For model channels, see [Model Configuration](#model-configuration).
 
 Groups (each item is commented inline in `.env.example`): image build options, reference-media OSS relay (OSS_RELAY_*), Cognee knowledge graph, text/image/video/audio models, image and video base parameters, UI, and output directories. Model channels, endpoints, API keys, and custom model IDs are saved from the web UI to `settings.db`.
+
+### Host binding and remote access
+
+`REELFORGE_BIND_ADDRESS` controls the host IP for both published ports in either Compose mode. It defaults to `127.0.0.1`. Use a bare IP address such as `::1` for an IPv6 loopback. Inside the container the API listens on `0.0.0.0:8780` so Nginx can reach `api:8780` on the private Compose network.
+
+**CE local-owner has no remote authentication.** Before using a non-loopback bind, put authentication, TLS, and network access controls at a trusted boundary. Protect both published ports so direct access to the API cannot bypass the web boundary. A host-side reverse proxy can use the loopback port while providing remote access through that boundary.
+
+The root Docker build context permits the application and build inputs listed in `.dockerignore`. The Compose `.env`, other local environment files, project data, runtime state, backups, and private overlays are for local use. Keep credentials in runtime configuration or a secrets manager.
 
 ### Release versions and Agent backend
 
@@ -67,6 +76,7 @@ docker compose -f docker-compose.release.yml config --images
 Both release and source Compose default to the bundled ReelForge Hermes fork.
 An existing `DRAMACLAW_CHAT_BACKEND=codex` in the shell or `.env` still overrides
 the default. Set it to `hermes` to migrate and recreate the API container.
+Container healthchecks verify API HTTP readiness (`/api/v1/config`) and Nginx liveness (`/healthz`). Hermes Linux sandboxing requires host unprivileged user namespaces plus explicit `SUPERTALE_LINUX_SANDBOX=1`; single-tenant CE Compose sets `SUPERTALE_ALLOW_UNSANDBOXED=1` as a degrade valve so hosts without user namespaces can still start cleanly.
 Agent backend selection
 does not select your Official/Custom/Hybrid model gateway mode; configure that in the UI.
 
@@ -103,9 +113,9 @@ docker compose -f docker-compose.release.yml logs -f api
 docker compose -f docker-compose.release.yml down
 ```
 
-Both Docker modes serve the UI at `http://localhost:8080` and API at
-`http://localhost:8780`. Source Docker is not hot-reloading: rebuild after code changes.
-For Python/Vite development outside Docker (UI at `http://localhost:5173`), see the
+Both Docker modes serve the UI at `http://127.0.0.1:8080` and API at
+`http://127.0.0.1:8780` by default. Rebuild the source image after code changes.
+For Python/Vite development outside Docker (UI at `http://127.0.0.1:5173`), see the
 [installation guide](../getting-started/installation.md).
 
 ## 5. Where the data lives / Backup, restore & migrate
@@ -156,17 +166,20 @@ version in your `.env` still overrides these defaults; update it for each upgrad
 If an older release wrote media to `/app/output` inside the container, run the one-time migration **before** starting the new version (zip users: download `scripts/migrate_docker_output.py` from GitHub instead of `git pull`):
 
 ```bash
-git pull
-docker compose exec -T api python - < scripts/migrate_docker_output.py
-docker compose up -d
+git pull \
+  && docker compose exec -T api python - < scripts/migrate_docker_output.py \
+  && docker compose up -d
 ```
 
-On Windows PowerShell:
+On Windows PowerShell (explicitly check `$LASTEXITCODE` after each step so a failed pull or migration aborts before `docker compose up`):
 
 ```powershell
 git pull
+if ($LASTEXITCODE -ne 0) { throw "git pull failed with exit code $LASTEXITCODE" }
 Get-Content scripts/migrate_docker_output.py -Raw | docker compose exec -T api python -
+if ($LASTEXITCODE -ne 0) { throw "output migration failed with exit code $LASTEXITCODE; aborting docker compose up" }
 docker compose up -d
+if ($LASTEXITCODE -ne 0) { throw "docker compose up failed with exit code $LASTEXITCODE" }
 ```
 
 The script copies only missing files, never overwrites or deletes the source, and backs up `projects.db` before updating project paths. Files that existed only in an already-removed container layer cannot be recovered from the data volume.

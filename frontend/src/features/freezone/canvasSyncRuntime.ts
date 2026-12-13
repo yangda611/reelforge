@@ -24,6 +24,7 @@ export interface RemoteCanvasApplyOptions {
    */
   protectUnsavedLocalEdits?: boolean;
   conflictMessage?: string;
+  discardUnsavedLocalEdits?: boolean;
 }
 
 type RemoteCanvasApplier = (

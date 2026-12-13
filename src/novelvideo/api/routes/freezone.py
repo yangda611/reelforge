@@ -34,6 +34,7 @@ from fastapi import (
     Form,
     HTTPException,
     Query,
+    Request,
     UploadFile,
 )
 from fastapi.responses import FileResponse, JSONResponse
@@ -497,7 +498,11 @@ from novelvideo.utils.path_resolver import (
     canonical_scene_reverse_master_path,
 )
 from novelvideo.utils.static_urls import project_static_url
-from novelvideo.utils.upload_safety import create_staged_upload_file
+from novelvideo.utils.upload_safety import (
+    MAX_PROJECT_UPLOAD_BYTES,
+    create_staged_upload_file,
+    upload_limit_detail,
+)
 
 
 async def _resolve_freezone_project(
@@ -3780,7 +3785,7 @@ def _workflow_draft_api_data(
 ) -> dict[str, Any]:
     """Expose compact control state without echoing the full graph by default to tools."""
     if not summary:
-        return dict(draft)
+        return {key: value for key, value in draft.items() if key != "confirmation_lease_token"}
     from novelvideo.freezone.agent_workflows.drafts import public_workflow_draft
 
     result = public_workflow_draft(draft, compact_preview=summary)
@@ -4542,38 +4547,6 @@ REFERENCE_FILE_MAX_BYTES = 100 * 1024 * 1024
 _UPLOAD_READ_CHUNK_BYTES = 1024 * 1024
 
 
-async def _read_upload_contents(
-    file: UploadFile,
-    *,
-    max_bytes: int | None = None,
-) -> bytes:
-    chunks: list[bytes] = []
-    total = 0
-    while chunk := await file.read(_UPLOAD_READ_CHUNK_BYTES):
-        total += len(chunk)
-        if max_bytes is not None and total > max_bytes:
-            raise HTTPException(413, "reference file must be 100 MB or smaller")
-        chunks.append(chunk)
-    return b"".join(chunks)
-
-
-def _persist_freezone_upload(target: Path, contents: bytes) -> None:
-    """Write one upload to a staging file and atomically publish it."""
-
-    target.parent.mkdir(parents=True, exist_ok=True)
-    staged_path = create_staged_upload_file(
-        target.parent,
-        prefix=".upload-",
-        suffix=".tmp",
-        destination=target,
-    )
-    try:
-        staged_path.write_bytes(contents)
-        staged_path.replace(target)
-    finally:
-        staged_path.unlink(missing_ok=True)
-
-
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -4676,16 +4649,17 @@ def _persist_and_prepare_freezone_upload(
     ctx: ProjectContext,
     project_dir: Path,
     target: Path,
-    contents: bytes,
+    staged_path: Path,
+    sha256_hex: str,
+    size: int,
 ) -> tuple[tuple[int, int] | None, dict[str, Any] | None]:
-    sha256_hex = hashlib.sha256(contents).hexdigest()
     existing = _lookup_dedup_upload_sync(
-        ctx, project_dir, sha256_hex, expected_size=len(contents)
+        ctx, project_dir, sha256_hex, expected_size=size
     )
     if existing is not None:
         return None, existing
 
-    _persist_freezone_upload(target, contents)
+    staged_path.replace(target)
     dims = thumbnails.probe_image_dimensions(target)
     if thumbnails.is_thumbnailable(target):
         thumbnails.ensure_variants(
@@ -4697,7 +4671,7 @@ def _persist_and_prepare_freezone_upload(
         sha256_hex,
         rel=rel,
         filename=target.name,
-        size=len(contents),
+        size=size,
         dims=dims,
     )
     return dims, None
@@ -4708,7 +4682,8 @@ async def _save_freezone_upload(
     file: UploadFile,
     user: dict,
     *,
-    max_bytes: int | None = None,
+    max_bytes: int = MAX_PROJECT_UPLOAD_BYTES,
+    request: Request | None = None,
 ) -> dict[str, Any]:
     ctx, _username, _project_name, project_dir, _output_dir = (
         await _resolve_freezone_project(project, user)
@@ -4716,17 +4691,42 @@ async def _save_freezone_upload(
     target_dir = uploads_dir(project_dir)
     filename = safe_upload_filename(file.filename)
     target = target_dir / filename
-    contents = await _read_upload_contents(file, max_bytes=max_bytes)
-    dims, dedup_hit = await run_asset_upload_operation(
-        _persist_and_prepare_freezone_upload, ctx, project_dir, target, contents
-    )
+    staged_path: Path | None = None
+
+    def stage() -> tuple[str, int]:
+        nonlocal staged_path
+        target_dir.mkdir(parents=True, exist_ok=True)
+        staged_path = create_staged_upload_file(
+            target_dir, prefix=".upload-", suffix=".tmp", destination=target,
+        )
+        digest = hashlib.sha256()
+        size = 0
+        with staged_path.open("wb") as destination:
+            while chunk := file.file.read(_UPLOAD_READ_CHUNK_BYTES):
+                size += len(chunk)
+                if size > max_bytes:
+                    raise HTTPException(413, upload_limit_detail("file", max_bytes, size))
+                digest.update(chunk)
+                destination.write(chunk)
+        return digest.hexdigest(), size
+
+    try:
+        digest, size = await run_asset_upload_operation(stage)
+        if request is not None and await request.is_disconnected():
+            raise HTTPException(400, "Upload disconnected")
+        dims, dedup_hit = await run_asset_upload_operation(
+            _persist_and_prepare_freezone_upload, ctx, project_dir, target, staged_path, digest, size,
+        )
+    finally:
+        if staged_path is not None:
+            staged_path.unlink(missing_ok=True)
     if dedup_hit is not None:
         return {"ok": True, "data": dedup_hit}
     rel = target.relative_to(project_dir).as_posix()
     data: dict[str, Any] = {
         "url": (make_static_url_for_context(ctx, rel, local_path=target)),
         "filename": filename,
-        "size": len(contents),
+        "size": size,
     }
     if dims is not None:
         data["width"] = dims[0]
@@ -4793,9 +4793,10 @@ async def freezone_upload(
     project: str,
     file: Annotated[UploadFile, File()],
     user: dict = Depends(get_api_user),
+    request: Request = None,
 ):
     """把外部资源上传保存到 `freezone/_uploads/`。"""
-    return await _save_freezone_upload(project, file, user)
+    return await _save_freezone_upload(project, file, user, request=request)
 
 
 @router.post("/projects/{project}/freezone/reference-file-upload", tags=[TAG_FREEZONE_MEDIA])
@@ -4803,6 +4804,7 @@ async def freezone_reference_file_upload(
     project: str,
     file: Annotated[UploadFile, File()],
     user: dict = Depends(get_api_user),
+    request: Request = None,
 ):
     """保存视频模型参考文件，并限制为不超过 100 MB。"""
     return await _save_freezone_upload(
@@ -4810,6 +4812,7 @@ async def freezone_reference_file_upload(
         file,
         user,
         max_bytes=REFERENCE_FILE_MAX_BYTES,
+        request=request,
     )
 
 
@@ -7415,7 +7418,20 @@ async def create_freezone_audio_voice(
         if ctx is not None and ctx.requester_username
         else username
     )
-    content = await file.read()
+    voice_limit = 5 * 1024 * 1024
+    content = await file.read(voice_limit + 1)
+    if len(content) > voice_limit:
+        error = "参考音频超过 5MB 上限，请压缩或裁剪后重新上传"
+        return JSONResponse(
+            status_code=413,
+            content={
+                "detail": upload_limit_detail("file", voice_limit, file.size or len(content), error=error),
+                "ok": False,
+                "error": error,
+                "data": {"code": "freezone_audio_voice_too_large", "field": "file",
+                         "limit": voice_limit, "got": file.size or len(content)},
+            },
+        )
     try:
         voice = await asyncio.to_thread(
             create_user_audio_voice,
@@ -15798,6 +15814,40 @@ async def claim_canvas_workflow_draft(
             "status": "workflow_draft_revision_conflict",
             "current_revision": current_draft["revision"],
         }
+    reclaim = False
+    if current_draft["status"] in {"confirming", "submitted"}:
+        attempt = current_draft["confirmation_started_at"]
+        task_scope = f"{canvas_id}:{draft_id}:{revision}:{attempt}"
+        task = await asyncio.to_thread(
+            get_task_manager().get_task_for_project,
+            ctx, "freezone_workflow_confirm", 0, scope=task_scope,
+        )
+        bound = current_draft.get("task_id")
+        if task is not None and bound in {"", None, task.task_id}:
+            if not bound:
+                current_draft = await asyncio.to_thread(
+                    bind_workflow_draft_task, project_dir=state_dir, canvas_id=canvas_id,
+                    draft_id=draft_id, task_id=task.task_id, root_task_id=task.task_id,
+                    expected_confirmation_started_at=attempt,
+                )
+            if task.status not in {"failed", "cancelled"} or current_draft["status"] == "submitted":
+                return {"ok": True, "data": _workflow_draft_api_data(current_draft)}
+            current_draft = await asyncio.to_thread(
+                finish_workflow_draft_confirmation, project_dir=state_dir, canvas_id=canvas_id,
+                draft_id=draft_id, outcome="ready", expected_task_id=task.task_id,
+                expected_confirmation_started_at=attempt,
+            )
+        elif current_draft["confirmation_lease_until"] <= time.time() and current_draft["status"] == "confirming":
+            if bound:
+                current_draft = await asyncio.to_thread(
+                    finish_workflow_draft_confirmation, project_dir=state_dir, canvas_id=canvas_id,
+                    draft_id=draft_id, outcome="ready", expected_task_id=bound,
+                    expected_confirmation_started_at=attempt,
+                )
+            else:
+                reclaim = True
+        else:
+            return {"ok": True, "data": _workflow_draft_api_data(current_draft)}
     # Revalidate old drafts and catalog revocations before admitting a task.
     validated = await _validate_workflow_draft_submission(current_draft, user)
     await _validate_workflow_draft_story_targets(
@@ -15821,38 +15871,28 @@ async def claim_canvas_workflow_draft(
             canvas_id=canvas_id,
             draft_id=draft_id,
             revision=revision,
+            reclaim=reclaim,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     if draft is None:
         return error
     attempt_started_at = draft["confirmation_started_at"]
-    try:
-        queued = await get_task_backend().enqueue_project_task(
-            ctx,
-            task_type="freezone_workflow_confirm",
-            product_surface="freezone_assistant",
-            queue_kind="default",
-            episode=0,
-            scope=f"{canvas_id}:{draft_id}:{revision}:{attempt_started_at}",
-            payload={
-                "draft_id": draft_id,
-                "canvas_id": canvas_id,
-                "revision": revision,
-                "plan_digest": draft.get("plan_digest"),
-                "confirmation_started_at": attempt_started_at,
-            },
-        )
-    except Exception:
-        await asyncio.to_thread(
-            finish_workflow_draft_confirmation,
-            project_dir=state_dir,
-            canvas_id=canvas_id,
-            draft_id=draft_id,
-            outcome="ready",
-            expected_confirmation_started_at=attempt_started_at,
-        )
-        raise
+    queued = await get_task_backend().enqueue_project_task(
+        ctx,
+        task_type="freezone_workflow_confirm",
+        product_surface="freezone_assistant",
+        queue_kind="default",
+        episode=0,
+        scope=f"{canvas_id}:{draft_id}:{revision}:{attempt_started_at}",
+        payload={
+            "draft_id": draft_id,
+            "canvas_id": canvas_id,
+            "revision": revision,
+            "plan_digest": draft.get("plan_digest"),
+            "confirmation_started_at": attempt_started_at,
+        },
+    )
     task_id = str(queued.task_state.task_id)
     try:
         persisted = await asyncio.to_thread(
@@ -15863,6 +15903,7 @@ async def claim_canvas_workflow_draft(
             task_id=task_id,
             root_task_id=task_id,
             expected_confirmation_started_at=attempt_started_at,
+            expected_lease_token=draft["confirmation_lease_token"],
         )
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -16844,6 +16885,8 @@ async def put_canvas(
         ) from exc
     except (canvas_store.CanvasStoreError, CanvasLockBusy) as exc:
         _raise_canvas_store_http(exc)
+    if saved_canvas.idempotent:
+        return {"ok": True, "data": saved_canvas.response_cache}
     payload = saved_canvas.payload
     try:
         await asyncio.to_thread(
@@ -16951,6 +16994,8 @@ async def patch_canvas(
     except (canvas_store.CanvasStoreError, CanvasLockBusy) as exc:
         _raise_canvas_store_http(exc)
 
+    if saved_canvas.idempotent:
+        return {"ok": True, "data": saved_canvas.response_cache}
     payload = saved_canvas.payload
     try:
         await asyncio.to_thread(

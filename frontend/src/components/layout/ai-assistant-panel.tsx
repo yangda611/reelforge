@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
-import { useCallback, useState } from "react";
+import { Suspense, lazy, useCallback, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -18,7 +18,11 @@ import {
   AI_ASSISTANT_WIDTH_MIN,
   useAppStore,
 } from "@/stores/app-store";
-import { SuperChatPanel } from "@/features/superchat/superchat-panel";
+const SuperChatPanel = lazy(() =>
+  import("@/features/superchat/superchat-panel").then((mod) => ({
+    default: mod.SuperChatPanel,
+  })),
+);
 
 export function AiAssistantPanel() {
   const { t } = useTranslation();
@@ -108,7 +112,9 @@ export function AiAssistantPanel() {
               maxWidth: AI_ASSISTANT_WIDTH_MAX,
             }}
           >
-            <SuperChatPanel />
+            <Suspense fallback={<div className="h-full w-full bg-background" />}>
+              <SuperChatPanel />
+            </Suspense>
           </aside>
         </>
       )}
@@ -120,7 +126,9 @@ export function AiAssistantPanel() {
               <SheetTitle>{t("aiAssistant.title")}</SheetTitle>
               <SheetDescription>{t("aiAssistant.description")}</SheetDescription>
             </SheetHeader>
-            <SuperChatPanel />
+            <Suspense fallback={<div className="h-full w-full bg-background" />}>
+              <SuperChatPanel />
+            </Suspense>
           </SheetContent>
         </Sheet>
       )}

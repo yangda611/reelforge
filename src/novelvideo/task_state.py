@@ -18,8 +18,10 @@ import json
 import logging
 import os
 import re
+import shutil
 import sqlite3
 import threading
+import time
 import uuid
 from collections.abc import Iterable
 from contextlib import contextmanager
@@ -38,6 +40,7 @@ from novelvideo.i18n_message import (
 )
 
 from novelvideo.config import OUTPUT_DIR, STATE_DIR
+from novelvideo import task_feed
 from novelvideo.project_context import ProjectContext, require_project_home_node
 from novelvideo.sqlite_pragmas import configure_sqlite_connection
 from novelvideo.sqlite_schema import ensure_sqlite_schema
@@ -66,6 +69,8 @@ _CURRENT_PROJECT_TASK_ID: ContextVar[str | None] = ContextVar(
     "novelvideo_current_project_task_id",
     default=None,
 )
+_INLINE_PROCESS_ID = uuid.uuid4().hex
+_INLINE_DELIVERY_LEASE_SECONDS = 30
 
 
 @contextmanager
@@ -197,7 +202,7 @@ _TASK_STATE_SCHEMA_COMPONENT = "task_state"
 # MIGRATION CONTRACT: increment this whenever _TASK_STATE_SCHEMA_SQL,
 # _TASK_STATE_COLUMN_UPGRADES, or schema indexes change. Existing databases
 # skip the initializer after this version has been recorded.
-_TASK_STATE_SCHEMA_VERSION = 1
+_TASK_STATE_SCHEMA_VERSION = 3
 
 
 def compute_expiry(ttl_seconds: int | None) -> str | None:
@@ -299,6 +304,7 @@ class TaskState:
     updated_at: str = ""
     completed_at: str = ""
     expires_at: str = ""
+    version: int = 0
 
     def is_starting_stale(self, timeout_seconds: int) -> bool:
         if self.status != "starting":
@@ -466,7 +472,10 @@ class TaskStateManager:
 
         def initialize(conn: sqlite3.Connection) -> None:
             conn.row_factory = sqlite3.Row
-            conn.executescript(_TASK_STATE_SCHEMA_SQL)
+            conn.execute("BEGIN IMMEDIATE")
+            for statement in _TASK_STATE_SCHEMA_SQL.split(";"):
+                if statement.strip():
+                    conn.execute(statement)
             existing_columns = {
                 str(row[1])
                 for row in conn.execute("PRAGMA table_info(task_states)").fetchall()
@@ -482,6 +491,35 @@ class TaskStateManager:
                 "CREATE INDEX IF NOT EXISTS idx_task_states_project_queue_status "
                 "ON task_states(project_id, queue_kind, status)"
             )
+            task_feed.initialize(conn)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS inline_task_deliveries (
+                    task_id TEXT PRIMARY KEY,
+                    task_key TEXT NOT NULL,
+                    generation INTEGER NOT NULL,
+                    owner TEXT NOT NULL,
+                    lease_until REAL NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    surface TEXT NOT NULL
+                )
+            """)
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS inline_task_delivery_key
+                ON inline_task_deliveries(task_key)
+            """)
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS inline_task_delivery_terminal
+                AFTER UPDATE OF status ON task_states
+                WHEN NEW.status IN ('completed', 'failed', 'cancelled') BEGIN
+                    DELETE FROM inline_task_deliveries WHERE task_id = NEW.task_id;
+                END
+            """)
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS inline_task_delivery_deleted
+                AFTER DELETE ON task_states BEGIN
+                    DELETE FROM inline_task_deliveries WHERE task_id = OLD.task_id;
+                END
+            """)
 
         ensure_sqlite_schema(
             db_path,
@@ -551,6 +589,7 @@ class TaskStateManager:
             updated_at=row["updated_at"],
             completed_at=row["completed_at"],
             expires_at=row["expires_at"] if "expires_at" in row.keys() else "",
+            version=row["version"] if "version" in row.keys() else 0,
         )
 
     @staticmethod
@@ -565,12 +604,13 @@ class TaskStateManager:
         with self._connect(username, project) as conn:
             conn.execute("DELETE FROM task_states WHERE task_key = ?", (task_key,))
 
-    def _delete_expired_project_key(self, ctx: ProjectContext, task_key: str) -> None:
-        with self._connect_context(ctx) as conn:
-            conn.execute(
-                "DELETE FROM task_states WHERE task_key = ? AND project_id = ?",
-                (task_key, ctx.project_id),
-            )
+    @staticmethod
+    def _delete_expired_project_key(conn, task_key: str, task_id: str) -> None:
+        conn.execute(
+            "DELETE FROM task_states WHERE task_key = ? AND task_id = ? "
+            "AND julianday(expires_at) <= julianday('now')",
+            (task_key, task_id),
+        )
 
     @staticmethod
     def _project_from_task_key(task_key: str) -> tuple[str, str]:
@@ -661,9 +701,16 @@ class TaskStateManager:
 
         This is the canonical path for Celery/new API execution.
         """
+        state = self._new_project_task(ctx, task_type, episode, beat_num, scope, metadata, status, queue_kind)
+        ttl = self.COMPLETED_TTL if status in TERMINAL_TASK_STATUSES else None
+        self._save_for_context(ctx, state, ttl=ttl)
+        logger.info("Project task created: %s/%s/%s", task_type, ctx.project_id, episode)
+        return state
+
+    def _new_project_task(self, ctx, task_type, episode, beat_num, scope, metadata, status, queue_kind):
         normalized_queue_kind = normalize_queue_kind(queue_kind)
         now = utc_now_iso()
-        state = TaskState(
+        return TaskState(
             task_id=str(uuid.uuid4()),
             task_type=task_type,
             queue_kind=normalized_queue_kind,
@@ -682,9 +729,28 @@ class TaskStateManager:
             created_at=now,
             updated_at=now,
         )
-        ttl = self.COMPLETED_TTL if status in TERMINAL_TASK_STATUSES else None
-        self._save_for_context(ctx, state, ttl=ttl)
-        logger.info("Project task created: %s/%s/%s", task_type, ctx.project_id, episode)
+
+    def _read_project_task_locked(
+        self, conn, ctx, key, task_type, episode, beat_num, scope, expected_task_id, metadata, queue_kind,
+    ) -> TaskState | None:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM task_states WHERE task_key = ? AND project_id = ?", (key, ctx.project_id),
+        ).fetchone()
+        if row and self._is_expired(row["expires_at"]):
+            self._delete_expired_project_key(conn, key, row["task_id"])
+            row = None
+        if row is not None:
+            if expected_task_id and row["task_id"] != expected_task_id:
+                return None
+            return self._row_to_state(row)
+        if expected_task_id:
+            return None
+        state = self._new_project_task(
+            ctx, task_type, episode, beat_num, scope, metadata, "queued",
+            _queue_kind_from_metadata(metadata, queue_kind),
+        )
+        self._save_on_connection(conn, key, state, None)
         return state
 
     def reserve_task_for_project(
@@ -697,6 +763,7 @@ class TaskStateManager:
         metadata: dict | None = None,
         queue_kind: str = "default",
         project_lane_limit=_PROJECT_LANE_LIMIT_UNSET,
+        inline_delivery: tuple[str, dict] | None = None,
     ) -> tuple[TaskState, bool]:
         """Reserve an active project task slot atomically.
 
@@ -727,10 +794,7 @@ class TaskStateManager:
             ).fetchone()
             if row:
                 if self._is_expired(row["expires_at"]):
-                    conn.execute(
-                        "DELETE FROM task_states WHERE task_key = ? AND project_id = ?",
-                        (task_key, ctx.project_id),
-                    )
+                    self._delete_expired_project_key(conn, task_key, row["task_id"])
                 else:
                     existing = self._row_to_state(row)
                     if existing.status in ACTIVE_PROJECT_TASK_STATUSES:
@@ -772,8 +836,10 @@ class TaskStateManager:
                         active=user_active,
                     )
 
+            task_id = str(uuid.uuid4())
+            metadata = {**(metadata or {}), "delivery_id": task_id, "lease_generation": 1}
             state = TaskState(
-                task_id=str(uuid.uuid4()),
+                task_id=task_id,
                 task_type=task_type,
                 queue_kind=normalized_queue_kind,
                 project_id=ctx.project_id,
@@ -799,7 +865,61 @@ class TaskStateManager:
                 state, lmsg("tasks.progress.submitting", "任务正在投递"), None
             )
             self._save_on_connection(conn, task_key, state, None)
+            conn.execute("DELETE FROM inline_task_deliveries WHERE task_key = ?", (task_key,))
+            if inline_delivery is not None:
+                surface, payload = inline_delivery
+                conn.execute(
+                    "INSERT INTO inline_task_deliveries VALUES (?, ?, 1, ?, ?, ?, ?)",
+                    (state.task_id, task_key, _INLINE_PROCESS_ID, time.time() + _INLINE_DELIVERY_LEASE_SECONDS,
+                     json.dumps(payload, ensure_ascii=False), surface),
+                )
             return state, True
+
+    def recover_inline_deliveries(self, ctx: ProjectContext) -> list[tuple[TaskState, str, dict]]:
+        """Reclaim only durable deliveries which had never acquired execution."""
+        with self._connect_context(ctx) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute("""
+                SELECT t.*, d.surface, d.payload_json, d.generation
+                FROM task_states t JOIN inline_task_deliveries d
+                  ON d.task_id = t.task_id AND d.task_key = t.task_key
+                WHERE t.project_id = ? AND t.status IN ('submitting', 'queued')
+                  AND d.owner <> ? AND d.lease_until <= ?
+                ORDER BY t.created_at LIMIT 32
+            """, (ctx.project_id, _INLINE_PROCESS_ID, time.time())).fetchall()
+            recovered = []
+            for row in rows:
+                state = self._row_to_state(row)
+                generation = row["generation"] + 1
+                updated = conn.execute("""
+                    UPDATE inline_task_deliveries SET owner = ?, generation = ?, lease_until = ?
+                    WHERE task_id = ? AND generation = ?
+                """, (_INLINE_PROCESS_ID, generation, time.time() + _INLINE_DELIVERY_LEASE_SECONDS,
+                      state.task_id, row["generation"]))
+                if updated.rowcount != 1:
+                    continue
+                state.metadata = {**(state.metadata or {}), "lease_generation": generation}
+                self._save_on_connection(conn, row["task_key"], state, None, source_status=state.status)
+                recovered.append((state, row["surface"], json.loads(row["payload_json"])))
+            return recovered
+
+    @staticmethod
+    def _matches_delivery_generation(conn, task_id: str, generation: int | None) -> bool:
+        row = conn.execute("SELECT owner, generation FROM inline_task_deliveries WHERE task_id = ?", (task_id,)).fetchone()
+        if row is None:
+            return generation is None
+        return row["owner"] == _INLINE_PROCESS_ID and row["generation"] == generation
+
+    def release_inline_delivery(self, ctx: ProjectContext, task_id: str, generation: int) -> None:
+        with self._connect_context(ctx) as conn:
+            conn.execute("""
+                UPDATE inline_task_deliveries SET owner = '', lease_until = 0
+                WHERE task_id = ? AND owner = ? AND generation = ?
+                AND EXISTS (
+                    SELECT 1 FROM task_states t WHERE t.task_id = inline_task_deliveries.task_id
+                      AND t.project_id = ? AND t.status = 'submitting'
+                )
+            """, (task_id, _INLINE_PROCESS_ID, generation, ctx.project_id))
 
     def begin_task_execution_for_project(
         self,
@@ -811,6 +931,7 @@ class TaskStateManager:
         scope: str | None = None,
         expected_task_id: str,
         metadata: dict | None = None,
+        lease_generation: int | None = None,
     ) -> bool:
         """Atomically move one queued task into ``running``.
 
@@ -836,10 +957,11 @@ class TaskStateManager:
             state = self._row_to_state(row)
             if state.task_id != expected_task_id:
                 return False
-            if state.status == "running":
-                return True
+            if not self._matches_delivery_generation(conn, expected_task_id, lease_generation):
+                return False
             if state.status not in {"submitting", "queued"}:
                 return False
+            source_status = state.status
             state.status = "running"
             state.progress = max(float(state.progress or 0.0), 0.01)
             # 走 helper 而不是直接赋值：直接赋值只换掉中文兜底，上一条
@@ -852,8 +974,10 @@ class TaskStateManager:
                 state.metadata = self._merge_task_metadata(state.metadata, metadata)
                 state.result = self._merge_metadata_into_result(state.result, state.metadata)
             state.updated_at = utc_now_iso()
-            self._save_on_connection(conn, task_key, state, None)
-            return True
+            started = self._save_on_connection(conn, task_key, state, None, source_status=source_status)
+            if started and lease_generation is not None:
+                conn.execute("UPDATE inline_task_deliveries SET payload_json = '{}' WHERE task_id = ?", (state.task_id,))
+            return started
 
     def cancel_queued_task_for_project(
         self,
@@ -886,6 +1010,7 @@ class TaskStateManager:
                 return False, state
             if state.status not in {"submitting", "queued"}:
                 return False, state
+            source_status = state.status
             state.status = "cancelled"
             self._apply_progress_message(
                 state, lmsg("tasks.progress.cancelled", "任务已取消"), None
@@ -901,8 +1026,10 @@ class TaskStateManager:
                 },
             )
             state.result = self._merge_metadata_into_result(state.result, state.metadata)
-            self._save_on_connection(conn, task_key, state, self.COMPLETED_TTL)
-            return True, state
+            won = self._save_on_connection(
+                conn, task_key, state, compute_expiry(self.COMPLETED_TTL), source_status=source_status,
+            )
+            return won, state
 
     def mark_task_enqueued_for_project(
         self,
@@ -914,6 +1041,7 @@ class TaskStateManager:
         scope: str | None = None,
         expected_task_id: str,
         metadata: dict | None = None,
+        lease_generation: int | None = None,
     ) -> bool:
         """Persist broker metadata without regressing ``running`` to ``queued``."""
         task_key = project_task_state_key(
@@ -934,6 +1062,9 @@ class TaskStateManager:
             state = self._row_to_state(row)
             if state.task_id != expected_task_id or state.status in TERMINAL_TASK_STATUSES:
                 return False
+            if not self._matches_delivery_generation(conn, expected_task_id, lease_generation):
+                return False
+            source_status = state.status
             if state.status in {"submitting", "queued"}:
                 state.status = "queued"
                 state.progress = 0.0
@@ -944,8 +1075,7 @@ class TaskStateManager:
                 state.metadata = self._merge_task_metadata(state.metadata, metadata)
                 state.result = self._merge_metadata_into_result(state.result, state.metadata)
             state.updated_at = utc_now_iso()
-            self._save_on_connection(conn, task_key, state, None)
-            return True
+            return self._save_on_connection(conn, task_key, state, None, source_status=source_status)
 
     def _count_active_project_tasks_on_connection(
         self,
@@ -1055,63 +1185,33 @@ class TaskStateManager:
         status: str = "running",
         expected_task_id: str | None = None,
         queue_kind: str | None = None,
-    ):
+    ) -> bool:
         expected_task_id = expected_task_id or _CURRENT_PROJECT_TASK_ID.get()
-        state = self.get_task_for_project(ctx, task_type, episode, beat_num, scope)
-        if not state:
-            if expected_task_id:
-                logger.warning(
-                    "Ignore stale project task update for missing row: "
-                    "%s/%s/%s expected_task_id=%s scope=%s",
-                    task_type,
-                    ctx.project_id,
-                    episode,
-                    expected_task_id,
-                    scope,
-                )
-                return
-            state = self.create_task_for_project(
-                ctx,
-                task_type,
-                episode,
-                beat_num,
-                scope,
-                metadata=metadata,
-                status=status,
-                queue_kind=_queue_kind_from_metadata(metadata, queue_kind),
+        key = self._project_key(task_type, ctx.project_id, episode, beat_num, scope)
+        with self._connect_context(ctx) as conn:
+            state = self._read_project_task_locked(
+                conn, ctx, key, task_type, episode, beat_num, scope,
+                expected_task_id, metadata, queue_kind,
             )
-        if expected_task_id and state.task_id != expected_task_id:
-            logger.warning(
-                "Ignore stale project task update: %s/%s/%s expected_task_id=%s current_task_id=%s",
-                task_type,
-                ctx.project_id,
-                episode,
-                expected_task_id,
-                state.task_id,
+            if state is None or state.status in TERMINAL_TASK_STATUSES:
+                return False
+            source_status = state.status
+            if source_status == "running" and status in {"queued", "submitting", "starting", "pending"}:
+                return False
+            state.status = status
+            if status in {"completed", "failed", "cancelled"} and not state.completed_at:
+                state.completed_at = utc_now_iso()
+            if progress is not None:
+                state.progress = progress
+            self._apply_progress_message(state, current_task, logs)
+            if metadata is not None:
+                state.metadata = self._merge_task_metadata(state.metadata, metadata)
+                state.result = self._merge_metadata_into_result(state.result, state.metadata)
+            state.updated_at = utc_now_iso()
+            ttl = self.COMPLETED_TTL if status in TERMINAL_TASK_STATUSES else None
+            return self._save_on_connection(
+                conn, key, state, compute_expiry(ttl), source_status=source_status,
             )
-            return
-        if state.status in TERMINAL_TASK_STATUSES:
-            logger.warning(
-                "Ignore progress update for terminal project task: %s/%s/%s status=%s",
-                task_type,
-                ctx.project_id,
-                episode,
-                state.status,
-            )
-            return
-
-        state.status = status
-        if status in {"completed", "failed", "cancelled"} and not state.completed_at:
-            state.completed_at = utc_now_iso()
-        if progress is not None:
-            state.progress = progress
-        self._apply_progress_message(state, current_task, logs)
-        if metadata is not None:
-            state.metadata = self._merge_task_metadata(state.metadata, metadata)
-            state.result = self._merge_metadata_into_result(state.result, state.metadata)
-        state.updated_at = utc_now_iso()
-        ttl = self.COMPLETED_TTL if status in TERMINAL_TASK_STATUSES else None
-        self._save_for_context(ctx, state, ttl=ttl)
 
     def complete_task(
         self,
@@ -1234,60 +1334,69 @@ class TaskStateManager:
         queue_kind: str | None = None,
     ) -> bool:
         expected_task_id = expected_task_id or _CURRENT_PROJECT_TASK_ID.get()
-        state = self.get_task_for_project(ctx, task_type, episode, beat_num, scope)
-        if not state:
-            if expected_task_id:
-                logger.warning(
-                    "Ignore stale project task complete for missing row: "
-                    "%s/%s/%s expected_task_id=%s scope=%s",
-                    task_type,
-                    ctx.project_id,
-                    episode,
-                    expected_task_id,
-                    scope,
-                )
+        key = self._project_key(task_type, ctx.project_id, episode, beat_num, scope)
+        with self._connect_context(ctx) as conn:
+            state = self._read_project_task_locked(
+                conn, ctx, key, task_type, episode, beat_num, scope,
+                expected_task_id, metadata, queue_kind,
+            )
+            if state is None or state.status in TERMINAL_TASK_STATUSES:
                 return False
-            state = self.create_task_for_project(
-                ctx,
-                task_type,
-                episode,
-                beat_num,
-                scope,
-                metadata=metadata,
-                queue_kind=_queue_kind_from_metadata(metadata, queue_kind),
+            source_status = state.status
+            state.status = "completed"
+            state.progress = 1.0 if progress is None else progress
+            self._apply_progress_message(state, current_task, logs)
+            merged_metadata = self._merge_task_metadata(state.metadata, metadata)
+            state.result = self._merge_metadata_into_result(result, merged_metadata)
+            state.error = None
+            if merged_metadata is not None:
+                state.metadata = merged_metadata
+            state.completed_at = utc_now_iso()
+            state.updated_at = utc_now_iso()
+            ttl = self.COMPLETED_TTL
+            return self._save_on_connection(
+                conn, key, state, compute_expiry(ttl), source_status=source_status,
             )
-        if expected_task_id and state.task_id != expected_task_id:
-            logger.warning(
-                "Ignore stale project task complete: "
-                "%s/%s/%s expected_task_id=%s current_task_id=%s",
-                task_type,
-                ctx.project_id,
-                episode,
-                expected_task_id,
-                state.task_id,
+
+    def publish_completed_task_output(
+        self, ctx: ProjectContext, task_type: str, episode: int, *, task_id: str,
+        staged: Path, final: Path, result: dict, check_cancel,
+    ) -> bool:
+        """Fence publication against cancellation and replacement of this run."""
+        key = self._project_key(task_type, ctx.project_id, episode)
+        backup = staged.with_name(f".{staged.name}.previous")
+        with self._connect_context(ctx) as conn:
+            state = self._read_project_task_locked(
+                conn, ctx, key, task_type, episode, None, None, task_id, None, None,
             )
-            return False
-        if state.status == "cancelled":
-            logger.warning(
-                "Ignore complete update for cancelled project task: %s/%s/%s",
-                task_type,
-                ctx.project_id,
-                episode,
-            )
-            return False
-        state.status = "completed"
-        state.progress = 1.0 if progress is None else progress
-        self._apply_progress_message(state, current_task, logs)
-        merged_metadata = self._merge_task_metadata(state.metadata, metadata)
-        state.result = self._merge_metadata_into_result(result, merged_metadata)
-        state.error = None
-        if merged_metadata is not None:
-            state.metadata = merged_metadata
-        state.completed_at = utc_now_iso()
-        state.updated_at = utc_now_iso()
-        self._save_for_context(ctx, state, ttl=self.COMPLETED_TTL)
-        logger.info("Project task completed: %s/%s/%s", task_type, ctx.project_id, episode)
-        return True
+            if state is None or state.status != "running":
+                return False
+            check_cancel()
+            state.status = "completed"
+            state.result = result
+            state.progress = 1.0
+            self._apply_progress_message(state, "完成", ["完成"])
+            state.completed_at = state.updated_at = utc_now_iso()
+            if not self._save_on_connection(
+                conn, key, state, compute_expiry(self.COMPLETED_TTL), source_status="running",
+            ):
+                return False
+            if final.exists():
+                try:
+                    os.link(final, backup)
+                except OSError:
+                    shutil.copy2(final, backup)
+            check_cancel()
+            staged.replace(final)
+            try:
+                conn.commit()
+            except BaseException:
+                if backup.exists():
+                    backup.replace(final)
+                else:
+                    final.unlink(missing_ok=True)
+                raise
+            return True
 
     def fail_task(
         self,
@@ -1367,82 +1476,52 @@ class TaskStateManager:
         metadata: dict | None = None,
         expected_task_id: str | None = None,
         queue_kind: str | None = None,
-    ):
+        lease_generation: int | None = None,
+    ) -> bool:
         expected_task_id = expected_task_id or _CURRENT_PROJECT_TASK_ID.get()
-        state = self.get_task_for_project(ctx, task_type, episode, beat_num, scope)
-        if not state:
-            if expected_task_id:
-                logger.warning(
-                    "Ignore stale project task fail for missing row: "
-                    "%s/%s/%s expected_task_id=%s scope=%s",
-                    task_type,
-                    ctx.project_id,
-                    episode,
-                    expected_task_id,
-                    scope,
+        key = self._project_key(task_type, ctx.project_id, episode, beat_num, scope)
+        with self._connect_context(ctx) as conn:
+            state = self._read_project_task_locked(
+                conn, ctx, key, task_type, episode, beat_num, scope,
+                expected_task_id, metadata, queue_kind,
+            )
+            if state is None or state.status in TERMINAL_TASK_STATUSES:
+                return False
+            if lease_generation is not None and not self._matches_delivery_generation(
+                conn, state.task_id, lease_generation,
+            ):
+                return False
+            source_status = state.status
+            state.status = "failed"
+            if error is not None:
+                state.error = error
+            if progress is not None:
+                state.progress = progress
+            self._apply_progress_message(state, current_task, logs)
+            failure_info = extract_gateway_failure_info(error, metadata)
+            effective_metadata = (
+                self._merge_task_metadata(metadata, failure_info)
+                if failure_info
+                else metadata
+            )
+            if current_task is None:
+                # Terminal state replaces the starting progress copy ("开始生成
+                # 故事脚本... 10%") with the translated failure line, and clears
+                # any stale i18n code so the frontend does not translate the
+                # new Chinese text with the old code.
+                state.current_task = failure_status_text(error, effective_metadata)
+                state.metadata = self._merge_task_metadata(
+                    state.metadata, {"current_task_message": None}
                 )
-                return
-            state = self.create_task_for_project(
-                ctx,
-                task_type,
-                episode,
-                beat_num,
-                scope,
-                metadata=metadata,
-                queue_kind=_queue_kind_from_metadata(metadata, queue_kind),
+            if effective_metadata is not None:
+                state.metadata = self._merge_task_metadata(state.metadata, effective_metadata)
+                state.result = self._merge_metadata_into_result(state.result, state.metadata)
+            state.completed_at = utc_now_iso()
+            state.updated_at = utc_now_iso()
+            ttl = self.COMPLETED_TTL
+            return self._save_on_connection(
+                conn, key, state, compute_expiry(ttl), source_status=source_status,
             )
-        if expected_task_id and state.task_id != expected_task_id:
-            logger.warning(
-                "Ignore stale project task fail: %s/%s/%s expected_task_id=%s current_task_id=%s",
-                task_type,
-                ctx.project_id,
-                episode,
-                expected_task_id,
-                state.task_id,
-            )
-            return
-        if state.status == "cancelled":
-            logger.warning(
-                "Ignore fail update for cancelled project task: %s/%s/%s",
-                task_type,
-                ctx.project_id,
-                episode,
-            )
-            return
-        state.status = "failed"
-        if error is not None:
-            state.error = error
-        if progress is not None:
-            state.progress = progress
-        self._apply_progress_message(state, current_task, logs)
-        failure_info = extract_gateway_failure_info(error, metadata)
-        effective_metadata = (
-            self._merge_task_metadata(metadata, failure_info)
-            if failure_info
-            else metadata
-        )
-        if current_task is None:
-            # Terminal state replaces the starting progress copy ("开始生成
-            # 故事脚本... 10%") with the translated failure line, and clears
-            # any stale i18n code so the frontend does not translate the
-            # new Chinese text with the old code.
-            state.current_task = failure_status_text(error, effective_metadata)
-            state.metadata = self._merge_task_metadata(
-                state.metadata, {"current_task_message": None}
-            )
-        if effective_metadata is not None:
-            state.metadata = self._merge_task_metadata(state.metadata, effective_metadata)
-            state.result = self._merge_metadata_into_result(state.result, state.metadata)
-        state.completed_at = utc_now_iso()
-        state.updated_at = utc_now_iso()
-        self._save_for_context(ctx, state, ttl=self.COMPLETED_TTL)
-        logger.warning(
-            "Project task failed: %s/%s/%s: %s",
-            task_type,
-            ctx.project_id,
-            episode,
-            error,
-        )
 
     def get_task(
         self,
@@ -1510,7 +1589,9 @@ class TaskStateManager:
                 "WHERE status IN ('submitting', 'queued', 'running') "
                 "AND updated_at < ? "
                 "AND json_valid(result_json) "
-                "AND json_extract(result_json, '$.task_metadata.backend') = 'inline'",
+                "AND json_extract(result_json, '$.task_metadata.backend') = 'inline' "
+                "AND (status = 'running' OR NOT EXISTS "
+                "(SELECT 1 FROM inline_task_deliveries d WHERE d.task_id = task_states.task_id))",
                 (
                     "服务重启,任务已中断,请重新发起",
                     now,
@@ -1583,13 +1664,65 @@ class TaskStateManager:
                 "SELECT * FROM task_states WHERE task_key = ? AND project_id = ?",
                 (key, ctx.project_id),
             ).fetchone()
+            if not row:
+                return None
+            if self._is_expired(row["expires_at"]):
+                self._delete_expired_project_key(conn, key, row["task_id"])
+                return None
+            return self._row_to_state(row)
 
-        if not row:
-            return None
-        if self._is_expired(row["expires_at"]):
-            self._delete_expired_project_key(ctx, key)
-            return None
-        return self._row_to_state(row)
+    def read_task_feed(
+        self, ctx: ProjectContext, *, after: int | None = None,
+        task_key: str | None = None, task_id: str | None = None,
+    ) -> tuple[int, list[TaskState] | None, list[dict]]:
+        with self._connect_context(ctx) as conn:
+            task_feed.collect(conn, ctx.project_id)
+            conn.execute("BEGIN")
+            high, floor = task_feed.watermarks(conn, ctx.project_id)
+            if after is None or not floor <= after <= high:
+                rows = task_feed.snapshot(conn, ctx.project_id, task_key=task_key, task_id=task_id)
+                states = [self._row_to_state(row) for row in rows]
+                if not states and task_key is not None and task_id is not None:
+                    state, _reason = self._read_replaced_task(conn, ctx.project_id, task_key, task_id)
+                    if state is not None:
+                        states.append(state)
+                return high, states, []
+
+            events = []
+            for row in task_feed.changes(
+                conn, ctx.project_id, after=after, task_key=task_key, task_id=task_id,
+            ):
+                event = dict(row)
+                payload = event.pop("payload")
+                if payload is not None:
+                    event["state"] = self._row_to_state(task_feed.event_state(row))
+                events.append(event)
+            return high, None, events
+
+    def get_task_feed_entry(
+        self, ctx: ProjectContext, task_key: str, task_id: str | None,
+    ) -> tuple[TaskState | None, str | None]:
+        with self._connect_context(ctx) as conn:
+            task_feed.collect(conn, ctx.project_id)
+            conn.execute("BEGIN")
+            rows = task_feed.snapshot(conn, ctx.project_id, task_key=task_key, task_id=task_id)
+            if rows:
+                return self._row_to_state(rows[0]), None
+            return self._read_replaced_task(conn, ctx.project_id, task_key, task_id)
+
+    def _read_replaced_task(self, conn, project_id, task_key, task_id) -> tuple[TaskState | None, str | None]:
+        previous = task_feed.last_run_event(conn, project_id, task_key, task_id)
+        if previous is None:
+            return None, "not_found"
+        if previous["event"] in {"cleared", "expired"}:
+            return None, "deleted" if previous["event"] == "cleared" else "expired"
+        if task_id is not None:
+            state = self._row_to_state(task_feed.event_state(previous))
+            if self._is_expired(state.expires_at):
+                return None, "expired"
+            if state.status in TERMINAL_TASK_STATUSES:
+                return state, None
+        return None, "not_found"
 
     def delete_task(
         self,
@@ -1632,7 +1765,15 @@ class TaskStateManager:
         with self._connect_context(ctx) as conn:
             cursor = conn.execute(
                 """DELETE FROM task_states
-                   WHERE task_key = ? AND project_id = ? AND task_id = ?""",
+                   WHERE task_key = ? AND project_id = ? AND task_id = ?
+                   AND (
+                       status IN ('completed', 'failed', 'cancelled')
+                       OR (
+                           status IN ('submitting', 'queued', 'running')
+                           AND progress >= 1.0
+                           AND LOWER(TRIM(COALESCE(current_task, ''))) IN ('完成', 'completed', 'done')
+                       )
+                   )""",
                 (key, ctx.project_id, expected_task_id),
             )
         deleted = cursor.rowcount > 0
@@ -1673,7 +1814,7 @@ class TaskStateManager:
 
     def list_tasks_for_project(self, ctx: ProjectContext) -> List[TaskState]:
         tasks: list[TaskState] = []
-        expired_keys: list[str] = []
+        expired_keys: list[tuple[str, str]] = []
         with self._connect_context(ctx) as conn:
             rows = conn.execute(
                 "SELECT * FROM task_states WHERE project_id = ? ORDER BY updated_at DESC",
@@ -1682,7 +1823,7 @@ class TaskStateManager:
 
             for row in rows:
                 if self._is_expired(row["expires_at"]):
-                    expired_keys.append(row["task_key"])
+                    expired_keys.append((row["task_key"], row["task_id"]))
                     continue
                 try:
                     tasks.append(self._row_to_state(row))
@@ -1693,11 +1834,8 @@ class TaskStateManager:
                         e,
                     )
 
-            if expired_keys:
-                conn.executemany(
-                    "DELETE FROM task_states WHERE task_key = ? AND project_id = ?",
-                    [(key, ctx.project_id) for key in expired_keys],
-                )
+            for key, task_id in expired_keys:
+                self._delete_expired_project_key(conn, key, task_id)
 
         tasks.sort(key=lambda task: task.updated_at or task.created_at or "", reverse=True)
         return tasks
@@ -1842,7 +1980,9 @@ class TaskStateManager:
         )
 
     @staticmethod
-    def _save_on_connection(conn, task_key: str, state: TaskState, expires_at: str | None) -> None:
+    def _save_on_connection(
+        conn, task_key: str, state: TaskState, expires_at: str | None, *, source_status: str | None = None,
+    ) -> bool:
         # metadata 没有自己的列，靠 result_json.task_metadata 落库（见 _row_to_state）。
         # 合并必须发生在写库边界，不能指望每个调用点自己同步：_apply_progress_message
         # 改的是 state.metadata，而各调用点的手工合并大多挂在 `if metadata is not None`
@@ -1850,7 +1990,7 @@ class TaskStateManager:
         # reserve 写的 tasks.progress.submitting、update_progress 传进来的
         # LocalizableMessage 都是这么没的，英文界面因此还是渲染中文兜底。
         result = TaskStateManager._merge_metadata_into_result(state.result, state.metadata)
-        conn.execute(
+        cursor = conn.execute(
             """
             INSERT INTO task_states (
                 task_key, task_id, task_type, queue_kind, project_id, requester_user_id,
@@ -1880,6 +2020,7 @@ class TaskStateManager:
                 updated_at = excluded.updated_at,
                 completed_at = excluded.completed_at,
                 expires_at = excluded.expires_at
+            WHERE ? IS NULL OR (task_states.task_id = excluded.task_id AND task_states.status = ?)
             """,
             (
                 task_key,
@@ -1904,8 +2045,11 @@ class TaskStateManager:
                 state.updated_at,
                 state.completed_at,
                 expires_at,
+                source_status,
+                source_status,
             ),
         )
+        return cursor.rowcount == 1
 
 
 # 全局单例

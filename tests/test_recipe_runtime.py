@@ -541,7 +541,10 @@ async def test_compile_recipe_prompt_uses_fallback_on_timeout_and_caches_late_re
     assert "厨房场景" in fallback_result.prompt
     assert "可信的商品摄影方法" in fallback_result.prompt
 
-    await asyncio.sleep(0.04)
+    pending = list(recipe_runtime._prompt_inflight.values())
+    if pending:
+        await asyncio.gather(*pending)
+    await asyncio.sleep(0)
     assert recipe_runtime._prompt_inflight == {}
     assert "后台完成的精炼提示词" in recipe_runtime._prompt_cache.values()
 

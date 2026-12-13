@@ -16,9 +16,11 @@ async def probe_video_duration_seconds(path: str) -> float:
     """
 
     def _probe() -> float:
+        from novelvideo.utils.ffmpeg import media_tool_command
+
         result = subprocess.run(
             [
-                "ffprobe",
+                media_tool_command("ffprobe"),
                 "-v",
                 "error",
                 "-show_entries",

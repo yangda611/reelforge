@@ -75,7 +75,7 @@ def _source() -> tuple[dict, str]:
     if not isinstance(payload, dict):
         raise ValueError("Workflow contract source must be a JSON object")
     _validate_source(payload)
-    return payload, hashlib.sha256(raw).hexdigest()
+    return payload, hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
 
 
 def _python(payload: dict, digest: str) -> str:

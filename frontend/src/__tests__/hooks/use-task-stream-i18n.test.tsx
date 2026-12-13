@@ -8,7 +8,7 @@
  * 硬编码回退到 "Task completed"，中文界面同样是错的。
  */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import i18next from "i18next";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -21,6 +21,9 @@ import { toast } from "sonner";
 
 import { useTaskStream } from "@/hooks/use-task-stream";
 import { useAuthStore } from "@/stores/auth-store";
+import * as runtimeConfig from "@/lib/runtime-config";
+import * as transport from "@/task-center/task-transport";
+import { sampleTask } from "@/__mocks__/msw/handlers/tasks";
 
 import { enTranslation } from "../helpers/i18n-fixtures";
 
@@ -94,6 +97,35 @@ afterEach(async () => {
 });
 
 describe("useTaskStream 完成 toast", () => {
+  it("uses the v2 task id and resume cursor, and accepts completion only once for the current run", async () => {
+    const row = { ...sampleTask({ project_id: "demo", task_id: "new-run", version: "9" }), task_type: "ingest_fast", episode: 0 };
+    const capability = vi.spyOn(runtimeConfig, "supportsApiContractV2").mockImplementation((contract) => contract === "tasks");
+    const read = vi.spyOn(transport, "readTaskState").mockResolvedValue({ ok: true, data: row });
+    const complete = vi.fn();
+    const view = renderHook(() => useTaskStream({ taskType: "ingest_fast", project: "demo", episode: 0, taskId: "new-run", onComplete: complete }), { wrapper });
+    try {
+      await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+      const source = MockEventSource.instances[0];
+      expect(source.url).toContain("task_id=new-run&contract=2&after=9");
+      expect(read.mock.calls[0][1].get("task_id")).toBe("new-run");
+      act(() => {
+        source.emit("task_updated", { ...row, task_id: "old-run", status: "completed", version: "10" });
+        source.emit("task_updated", { ...row, project_id: "other", status: "completed", version: "10" });
+      });
+      expect(complete).not.toHaveBeenCalled();
+      expect(view.result.current.status).toBe("running");
+      act(() => {
+        source.emit("task_updated", { ...row, status: "completed", version: "11", result: { video_url: "/complete.mp4" } });
+        source.emit("task_updated", { ...row, status: "completed", version: "11" });
+      });
+      expect(complete).toHaveBeenCalledExactlyOnceWith({ video_url: "/complete.mp4" });
+      expect(source.readyState).toBe(2);
+    } finally {
+      view.unmount();
+      read.mockRestore();
+      capability.mockRestore();
+    }
+  });
   it("英文界面下不回显后端的「完成」哨兵，用状态词条", async () => {
     await act(async () => {
       await i18next.changeLanguage("en");

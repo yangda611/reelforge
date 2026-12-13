@@ -122,7 +122,7 @@ import {
   FALLBACK_VIDEO_ASPECT_OPTIONS,
   FALLBACK_VIDEO_RESOLUTION_OPTIONS,
 } from "@/features/canvas/domain/mediaModelOptions";
-import { ensureWebSafeVideo } from "@/features/canvas/application/videoTranscode";
+import { useVideoNodeUpload } from "@/features/canvas/nodes/shared/useVideoNodeUpload";
 import {
   fitRatioBox,
   initialCropBox,
@@ -248,7 +248,6 @@ import {
   submitFreezoneVideoKeyframes,
   submitFreezoneVideoOmniGen,
   uploadFreezoneImage,
-  uploadFreezoneVideo,
   type FreezoneJobRef,
   type FreezoneVideoAspectRatio,
   type FreezoneVideoReferenceItem,
@@ -710,10 +709,10 @@ export const VideoNode = memo(
     // 卸载时清掉模块级播放标记：视口裁剪把播放中的节点卸掉时 <video> 不会派发
     // pause 事件，不清会留下陈旧的「播放中」豁免，该节点从此不再降级。
     useEffect(() => () => setNodeMediaActive(id, false), [id]);
-    const transientUrlRef = useRef<string | null>(null);
-    const [transientPreviewUrl, setTransientPreviewUrl] = useState<
-      string | null
-    >(null);
+    const { transientPreviewUrl, processFile } = useVideoNodeUpload({
+      nodeId: id,
+      updateNodeData,
+    });
     const [isCapturingFrame, setIsCapturingFrame] = useState(false);
     const [isComposingClip, setIsComposingClip] = useState(false);
     const [clipError, setClipError] = useState<string | null>(null);
@@ -1474,59 +1473,6 @@ export const VideoNode = memo(
       [id],
     );
 
-    const clearTransientPreview = useCallback(() => {
-      if (transientUrlRef.current) {
-        URL.revokeObjectURL(transientUrlRef.current);
-        transientUrlRef.current = null;
-      }
-      setTransientPreviewUrl(null);
-    }, []);
-
-    const processFile = useCallback(
-      async (file: File) => {
-        if (!isVideoFile(file)) return;
-        const projectId = readUrl().project;
-        if (!projectId) {
-          console.error("[video-node] no project in URL");
-          return;
-        }
-        clearTransientPreview();
-        const previewUrl = URL.createObjectURL(file);
-        transientUrlRef.current = previewUrl;
-        setTransientPreviewUrl(previewUrl);
-        updateNodeData(id, { sourceFileName: file.name, isUploading: true });
-        try {
-          // HEVC（飞书录屏/iPhone）等 Web 不兼容编码先在浏览器内转成 H.264 再上传，
-          // 否则 Edge 等无对应解码器的浏览器只有声音没画面。见 videoTranscode.ts。
-          // 转码期间 UI 统一走「上传中」loading，不单独显示转码进度。
-          const prepared = await ensureWebSafeVideo(file);
-          if (prepared.transcoded) {
-            // 源编码在本浏览器可能根本解不了（Edge+HEVC），本地预览也换成转码产物。
-            clearTransientPreview();
-            const preparedUrl = URL.createObjectURL(prepared.file);
-            transientUrlRef.current = preparedUrl;
-            setTransientPreviewUrl(preparedUrl);
-          }
-          const uploaded = await uploadFreezoneVideo(
-            projectId,
-            prepared.file,
-            prepared.file.name,
-          );
-          updateNodeData(id, {
-            videoUrl: uploaded.url,
-            previewImageUrl: null,
-            sourceFileName: file.name,
-            isUploading: false,
-          });
-        } catch (error) {
-          console.error("[video-node] upload failed", error);
-          updateNodeData(id, { isUploading: false });
-          clearTransientPreview();
-        }
-      },
-      [clearTransientPreview, id, updateNodeData],
-    );
-
     const handleFileChange = useCallback(
       async (event: ChangeEvent<HTMLInputElement>) => {
         const file = event.target.files?.[0];
@@ -2033,16 +1979,9 @@ export const VideoNode = memo(
       updateNodeData,
     ]);
 
-    useEffect(
-      () => () => {
-        clearTransientPreview();
-      },
-      [clearTransientPreview],
-    );
-
     const videoSource = useMemo(() => {
-      if (data.videoUrl) return resolveImageDisplayUrl(data.videoUrl);
       if (transientPreviewUrl) return transientPreviewUrl;
+      if (data.videoUrl) return resolveImageDisplayUrl(data.videoUrl);
       return null;
     }, [data.videoUrl, transientPreviewUrl]);
 

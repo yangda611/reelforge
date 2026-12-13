@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import stat
 import threading
+from contextlib import contextmanager
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
@@ -12,8 +13,8 @@ import pytest
 from fastapi import HTTPException, UploadFile
 
 from novelvideo.api.routes import freezone
-from novelvideo.api.routes.freezone import _read_upload_contents
 from novelvideo.freezone import paths as freezone_paths
+from novelvideo.utils.windows_paths import extended_windows_path
 
 
 def _stub_freezone_upload_context(
@@ -45,22 +46,51 @@ def _stub_freezone_upload_context(
     )
 
 
+def _staged_open_wrapper(callback):
+    original_open = Path.open
+
+    class Writer:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def write(self, content):
+            return callback(self.stream.write, content)
+
+    @contextmanager
+    def staged_open(path, mode, *args, **kwargs):
+        with original_open(path, mode, *args, **kwargs) as stream:
+            yield Writer(stream)
+
+    def wrapped(path, mode="r", *args, **kwargs):
+        if mode == "wb" and path.name.startswith(".upload-"):
+            return staged_open(path, mode, *args, **kwargs)
+        return original_open(path, mode, *args, **kwargs)
+
+    return wrapped
+
+
 @pytest.mark.asyncio
-async def test_read_reference_file_accepts_exact_limit() -> None:
-    upload = UploadFile(filename="reference.pdf", file=BytesIO(b"1234"))
-
-    assert await _read_upload_contents(upload, max_bytes=4) == b"1234"
-
-
-@pytest.mark.asyncio
-async def test_read_reference_file_rejects_over_limit() -> None:
-    upload = UploadFile(filename="reference.pdf", file=BytesIO(b"12345"))
-
-    with pytest.raises(HTTPException) as exc_info:
-        await _read_upload_contents(upload, max_bytes=4)
-
-    assert exc_info.value.status_code == 413
-    assert exc_info.value.detail == "reference file must be 100 MB or smaller"
+@pytest.mark.parametrize("payload", [b"1234", b"12345"])
+async def test_reference_file_stages_in_chunks_and_checks_exact_limit(tmp_path, monkeypatch, payload):
+    _stub_freezone_upload_context(tmp_path, monkeypatch)
+    monkeypatch.setattr(freezone, "REFERENCE_FILE_MAX_BYTES", 4)
+    monkeypatch.setattr(freezone, "_UPLOAD_READ_CHUNK_BYTES", 2)
+    upload = UploadFile(filename="reference.pdf", file=BytesIO(payload))
+    upload_dir = tmp_path / "freezone" / "_uploads"
+    if len(payload) == 4:
+        result = await freezone.freezone_reference_file_upload("demo", upload, {"username": "admin"})
+        assert result["data"]["size"] == 4
+        assert (upload_dir / "asset.bin").read_bytes() == payload
+    else:
+        with pytest.raises(HTTPException) as err:
+            await freezone.freezone_reference_file_upload("demo", upload, {"username": "admin"})
+        assert err.value.status_code == 413
+        assert err.value.detail["code"] == "upload_too_large"
+        assert err.value.detail["field"] == "file"
+        assert err.value.detail["observed_bytes"] == 5
+        assert not list(upload_dir.iterdir())
+        assert not (upload_dir.parent / "_upload_index").exists()
+    assert not list(upload_dir.glob(".upload-*"))
 
 
 @pytest.mark.asyncio
@@ -78,7 +108,6 @@ async def test_freezone_upload_writes_off_event_loop_and_preserves_response(
     }
     original_mkdir = Path.mkdir
     original_create_staged_upload_file = freezone.create_staged_upload_file
-    original_write_bytes = Path.write_bytes
     original_replace = Path.replace
 
     def record_mkdir(path: Path, *args, **kwargs) -> None:
@@ -89,9 +118,9 @@ async def test_freezone_upload_writes_off_event_loop_and_preserves_response(
         operation_threads["stage"].append(threading.get_ident())
         return original_create_staged_upload_file(*args, **kwargs)
 
-    def record_write_thread(path: Path, contents: bytes) -> int:
+    def record_write_thread(write, contents: bytes) -> int:
         operation_threads["write"].append(threading.get_ident())
-        return original_write_bytes(path, contents)
+        return write(contents)
 
     def record_replace(path: Path, target: Path) -> Path:
         operation_threads["replace"].append(threading.get_ident())
@@ -99,7 +128,7 @@ async def test_freezone_upload_writes_off_event_loop_and_preserves_response(
 
     monkeypatch.setattr(Path, "mkdir", record_mkdir)
     monkeypatch.setattr(freezone, "create_staged_upload_file", record_staging)
-    monkeypatch.setattr(Path, "write_bytes", record_write_thread)
+    monkeypatch.setattr(Path, "open", _staged_open_wrapper(record_write_thread))
     monkeypatch.setattr(Path, "replace", record_replace)
 
     result = await freezone._save_freezone_upload(
@@ -135,12 +164,11 @@ async def test_freezone_upload_keeps_event_loop_schedulable_during_slow_write(
     event_loop_resumed = threading.Event()
     release_write = threading.Event()
     coordinator_errors: list[str] = []
-    original_write_bytes = Path.write_bytes
 
-    def slow_write(path: Path, contents: bytes) -> int:
+    def slow_write(write, contents: bytes) -> int:
         write_started.set()
         assert release_write.wait(timeout=2)
-        return original_write_bytes(path, contents)
+        return write(contents)
 
     def release_after_event_loop_progress() -> None:
         if not event_loop_resumed.wait(timeout=1):
@@ -149,7 +177,7 @@ async def test_freezone_upload_keeps_event_loop_schedulable_during_slow_write(
             )
         release_write.set()
 
-    monkeypatch.setattr(Path, "write_bytes", slow_write)
+    monkeypatch.setattr(Path, "open", _staged_open_wrapper(slow_write))
     coordinator = threading.Thread(
         target=release_after_event_loop_progress, daemon=True
     )
@@ -185,13 +213,12 @@ async def test_freezone_upload_failure_removes_partial_file(
     target.write_bytes(b"original")
     target.chmod(0o640)
     original_mode = stat.S_IMODE(target.stat().st_mode)
-    original_write_bytes = Path.write_bytes
 
-    def fail_after_partial_write(path: Path, _contents: bytes) -> int:
-        original_write_bytes(path, b"partial")
+    def fail_after_partial_write(write, _contents: bytes) -> int:
+        write(b"partial")
         raise OSError("disk full")
 
-    monkeypatch.setattr(Path, "write_bytes", fail_after_partial_write)
+    monkeypatch.setattr(Path, "open", _staged_open_wrapper(fail_after_partial_write))
 
     with pytest.raises(OSError, match="disk full"):
         await freezone._save_freezone_upload(
@@ -215,6 +242,7 @@ async def test_freezone_upload_accepts_long_legal_filename_without_staging_overf
         def now(cls, tz=None):
             return cls(2026, 9, 16, 12, 34, 56, 123456, tzinfo=tz)
 
+    tmp_path = extended_windows_path(tmp_path)
     _stub_freezone_upload_context(tmp_path, monkeypatch, safe_filename=None)
     monkeypatch.setattr(freezone_paths, "datetime", FixedDatetime)
     original_name = f"{'a' * 200}.png"
@@ -253,6 +281,7 @@ async def test_freezone_upload_keeps_both_files_when_the_same_name_is_uploaded_t
 ) -> None:
     """同名再传一次不能顶掉上一份：预演台的模型、动作都是按原文件名上传的，
     而第一份的 URL 早已写进场景存了盘。"""
+    tmp_path = extended_windows_path(tmp_path)
     _stub_freezone_upload_context(tmp_path, monkeypatch, safe_filename=None)
 
     async def upload(contents: bytes) -> dict:
@@ -282,14 +311,13 @@ async def test_cancelled_freezone_upload_finishes_cleanup_before_reraising(
     _stub_freezone_upload_context(tmp_path, monkeypatch)
     write_started = threading.Event()
     release_write = threading.Event()
-    original_write_bytes = Path.write_bytes
 
-    def held_write(path: Path, contents: bytes) -> int:
+    def held_write(write, contents: bytes) -> int:
         write_started.set()
         assert release_write.wait(timeout=2)
-        return original_write_bytes(path, contents)
+        return write(contents)
 
-    monkeypatch.setattr(Path, "write_bytes", held_write)
+    monkeypatch.setattr(Path, "open", _staged_open_wrapper(held_write))
     task = asyncio.create_task(
         freezone._save_freezone_upload(
             "demo",
@@ -310,8 +338,8 @@ async def test_cancelled_freezone_upload_finishes_cleanup_before_reraising(
 
     assert exc_info.value.args == ("client-disconnected",)
     upload_dir = tmp_path / "freezone" / "_uploads"
-    assert (upload_dir / "asset.bin").read_bytes() == b"payload"
-    assert list(upload_dir.iterdir()) == [upload_dir / "asset.bin"]
+    assert list(upload_dir.iterdir()) == []
+    assert not (upload_dir.parent / "_upload_index").exists()
 
 
 @pytest.mark.asyncio
@@ -350,6 +378,7 @@ async def test_freezone_upload_check_and_dedup_reuse_identical_image_bytes(
     from PIL import Image
     from novelvideo.api.schemas import FreezoneUploadCheckRequest
 
+    tmp_path = extended_windows_path(tmp_path)
     _stub_freezone_upload_context(tmp_path, monkeypatch, safe_filename=None)
     buf = BytesIO()
     Image.new("RGB", (1600, 900), color=(90, 50, 210)).save(buf, format="PNG")
@@ -403,6 +432,7 @@ async def test_freezone_prewarm_thumbnails_endpoint_queues_all_tiers_and_skips_i
     from novelvideo.api.schemas import FreezoneThumbnailPrewarmRequest
     from novelvideo.utils import thumbnails
 
+    tmp_path = extended_windows_path(tmp_path)
     _stub_freezone_upload_context(tmp_path, monkeypatch, safe_filename=None)
     source = tmp_path / "freezone" / "_outputs" / "scene.png"
     source.parent.mkdir(parents=True, exist_ok=True)

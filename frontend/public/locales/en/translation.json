@@ -67,7 +67,15 @@
       "title": "Page failed to load",
       "description": "Refresh the page and try again."
     },
-    "versionUpdate": {},
+    "versionUpdate": {
+      "introBody": "Turn novels or ideas into short dramas: import materials in Story Source, build scripts and storyboards in Freezone, then compose and export.",
+      "introStart": "Start Creating",
+      "introStep1": "Story Source: Upload a novel or paste text",
+      "introStep2": "Freezone: Start from a template to generate scripts and storyboards",
+      "introStep3": "Compose: Export the finished video",
+      "introTitle": "Welcome to ReelForge",
+      "introTagline": "Turn novels or ideas into short dramas"
+    },
     "logoHomeTooltip": "Click to return to project management center"
   },
   "loginCinematic": {
@@ -326,7 +334,8 @@
     "hero": {
       "subtitle": "From a novel to the finished cut: episode planning, character design, storyboards, first frames, video generation, and the final composite. The mainline walks the pipeline step by step, while the canvas arranges the same work as a node graph — both share one set of assets. The desktop client takes over local media, long renders, and auto-updates.",
       "note": "Installers come straight from the CDN and update themselves — install once and you're done.",
-      "history": "Past releases for every platform are on"
+      "history": "Past releases for every platform are on",
+      "manifestUnavailable": "The desktop release manifest is currently unavailable. Use the button to open GitHub Releases."
     },
     "platform": {
       "detected": "Your system",
@@ -346,7 +355,8 @@
         "arch": "x64",
         "requirement": "Windows 10 or later",
         "cta": "Download for Windows"
-      }
+      },
+      "fallbackCta": "Open GitHub Releases"
     },
     "preview": {
       "eyebrow": "Interface",
@@ -390,14 +400,16 @@
         "windowsValue": "10+ · x64",
         "autoUpdate": "Auto-update",
         "autoUpdateValue": "Enabled",
-        "license": "License"
+        "license": "License",
+        "unavailable": "Unavailable"
       },
       "checksum": {
         "label": "SHA-512",
         "note": "base64, each line matching the installer for that platform above",
         "copy": "Copy",
         "copied": "Copied",
-        "pending": "Checking"
+        "pending": "Checking",
+        "unavailable": "Unavailable (check GitHub Releases)"
       }
     },
     "changelog": {
@@ -517,6 +529,10 @@
         "error": "Could not change the password. Try again."
       },
       "languagePortuguese": "Português"
+    },
+    "settingsWarningTooltip": {
+      "gateway": "Models & channels are not configured",
+      "mediaStorage": "Media storage is not configured: character references and image-to-image features will fail"
     }
   },
   "organization": {
@@ -541,6 +557,10 @@
     }
   },
   "aiAssistant": {
+    "stoppingTurn": "Stopping…",
+    "stopUnconfirmed": "The server has not confirmed the stop yet.",
+    "checkStopStatus": "Check status",
+    "retryStop": "Retry stop",
     "clearChat": {
       "title": "Clear this chat?",
       "description": "This chat history will be deleted. Your next message will start a new Agent context. The canvas, project, and other chats will stay unchanged. Running generation tasks will continue.",
@@ -694,7 +714,10 @@
     "scrollToBottom": "Back to bottom",
     "taskCompleteNotice": "✅ {{label}} is complete. Ask me to show the result, or move on to the next step.",
     "taskFailedNotice": "{{label}} failed: {{reason}}\nFix what the error points at before continuing.",
-    "taskFailedUnknownReason": "no specific reason was returned"
+    "taskFailedUnknownReason": "no specific reason was returned",
+    "runtimeMissing": "Local assistant runtime (Codex) not detected. Please download or install it in Settings.",
+    "runtimeMissingAction": "Install in Settings",
+    "runtimeMissingShort": "Assistant runtime missing"
   },
   "freezone": {
     "chat": {
@@ -1244,6 +1267,14 @@
         "title": "Canvas save conflict",
         "detail": "This canvas was changed in another window or by another user. Refreshing discards your unsaved local changes; saving a copy keeps the current canvas.",
         "snapshotHint": "Your unsaved local changes are stashed in the browser — you can download a backup before deciding whether to refresh.",
+        "saveFailedTitle": "Canvas save failed",
+        "loadFailedTitle": "Could not load the canvas",
+        "retrySave": "Retry save",
+        "keepEditing": "Keep editing",
+        "discardAndReload": "Discard edits and reload",
+        "confirmDiscard": "Discard the local edits and open the version on the server?",
+        "reloadFailed": "Could not load the server version. Your draft is still available.",
+        "exportLegacy": "Export older local backup",
         "refresh": "Refresh",
         "saveCopy": "Save as copy",
         "savingCopy": "Saving...",
@@ -1768,7 +1799,12 @@
     "tasks": "Task Center",
     "taskCenter": "Task Center",
     "aiAssistant": "Xia Director",
-    "freezone": "Freezone"
+    "freezone": "Freezone",
+    "aiAssistantHint": "Xia Director — AI Assistant",
+    "assetsHint": "Asset Library — Materials",
+    "episodesHint": "Episode Studio — Shots & Storyboards",
+    "ingestHint": "Story Source — Import Materials",
+    "stylesHint": "Visual Style — Style Presets"
   },
   "characters": {
     "title": "Characters",
@@ -2259,6 +2295,7 @@
     }
   },
   "project": {
+    "noSwitchableProjects": "No projects available to switch to.",
     "create": "Create Project",
     "createCard": "New Project",
     "actionsLabel": "Project actions",
@@ -2445,7 +2482,10 @@
       "editor": "Editor",
       "admin": "Admin",
       "owner": "Owner"
-    }
+    },
+    "gatewayProbeAuthInvalid": "Gateway API key is invalid. Please update it in Settings -> Models & Channels.",
+    "gatewayProbeAuthInvalidAction": "Update in Settings",
+    "gatewayProbeUnreachable": "Unable to reach the gateway right now. Please check your network and try again."
   },
   "assets": {
     "common": {
@@ -2639,6 +2679,8 @@
     "yearsAgo": "{{count}} years ago"
   },
   "common": {
+    "queryLoadFailed": "Could not load data.",
+    "queryRefreshFailed": "Refresh failed. Showing the last loaded data.",
     "loading": "Loading...",
     "back": "Back",
     "error": "Something went wrong",
@@ -2956,7 +2998,8 @@
           "fix": "If this is novel prose, switch the project type to Narrated. If it is a script, add the scene headings."
         }
       }
-    }
+    },
+    "startHint": "Upload a file or paste text first"
   },
   "video": {
     "voiceSelect": "Voice",
@@ -3227,7 +3270,8 @@
       "generationComplete": "Complete",
       "progress": "Progress {{percent}}%",
       "openHint": "Click to open",
-      "closeHint": "Click to collapse"
+      "closeHint": "Click to collapse",
+      "connectingSlow": "Initial connection may take a few seconds, please wait"
     },
     "chatStatus": {
       "running": "{{count}} generating",
@@ -3307,7 +3351,8 @@
       },
       "logs": {
         "placeholder": "No log output yet."
-      }
+      },
+      "localTimeSuffix": "{{time}} (local time)"
     },
     "status": {
       "submitting": "Submitting",
@@ -3401,7 +3446,12 @@
       "sourceTextLabel": "Clip source text",
       "sourceTextLabelNarrated": "AI rewrite / source copy",
       "sourceTextLabelDrama": "Source copy",
-      "sourceTextMeta": "Edits auto-save, {{count}} lines total",
+      "sourceTextMeta": "Edits save when you leave the field · {{count}} characters",
+      "paragraphCount": "{{count}} paragraphs",
+      "leaveDraftTitle": "Unsaved source text",
+      "leaveDraftPrompt": "Save your source edits before leaving this episode?",
+      "discardAndLeave": "Discard and continue",
+      "saveAndLeave": "Save and continue",
       "sourceTextPlaceholder": "Add the episode source text used for line-by-line clip generation.",
       "sourceTextPlaceholderNarrated": "Click AI rewrite to generate narration, or edit the source copy before generating the script.",
       "sourceTextPlaceholderDrama": "The source copy is used to generate the script and can be edited directly.",
@@ -3893,7 +3943,23 @@
         "allVideosReady": "All clips in this episode already have videos",
         "videosEnqueued": "Queued {{count}} clip video(s)",
         "videosDeferredSuffix": ", {{count}} deferred due to queue limit",
-        "videosErrorsSuffix": ", {{count}} failed preflight"
+        "videosErrorsSuffix": ", {{count}} failed preflight",
+        "feedbackAllReady": "All {{count}} selected beats are already ready",
+        "bucketSeparator": "; ",
+        "bucketReady": "{{count}} ready",
+        "bucketEnqueued": "{{count}} queued",
+        "bucketDeferred": "{{count}} deferred due to queue capacity; resubmit later",
+        "bucketFailed": "{{count}} failed",
+        "bucketInvalid": "{{count}} invalid",
+        "feedbackPartialTitle": "Some beats failed to submit",
+        "issueItemFailed": "Beat #{{beat}} failed: {{reason}}",
+        "issueItemInvalid": "Beat #{{beat}} invalid: {{reason}}",
+        "invalidReasonDefault": "Beat cannot be submitted",
+        "retryFailedCount": "Retry failed only ({{count}})",
+        "capacityLimitedTitle": "Video queue capacity reached",
+        "capacityLimitedFallback": "Video generation queue is currently full. Please try again later.",
+        "capacityLimitedBeats": "Not queued: {{beats}}",
+        "submissionUnconfirmed": "Submission result unconfirmed. Check task status before retrying."
       },
       "verify": {
         "notRun": "Not run",
@@ -3972,7 +4038,17 @@
       "blockerSubtitle": "The following clips are still missing assets. Complete them before composing.",
       "missingItemSeparator": ", ",
       "missingItems": "Missing: {{items}}",
-      "beatLabel": "Clip"
+      "beatLabel": "Clip",
+      "prefSaving": "Saving…",
+      "prefSaveRollback": "Save failed; previous setting restored",
+      "prefSaveRetry": "Retry",
+      "missingClipsError": "Missing clip videos ({{beats}}). Generate them before composing.",
+      "missingClipsGeneric": "Some clip videos are missing; cannot compose.",
+      "previousFinalPreserved": "Previous final video preserved",
+      "subtitleStatusApplied": "Subtitles applied",
+      "subtitleStatusNoCues": "No subtitle cues",
+      "subtitleStatusNoCuesNotice": "No usable subtitle cues were found for this episode; rendered without subtitles.",
+      "subtitleStatusDisabled": "Subtitles disabled"
     },
     "gate": {
       "scriptIdentitiesRequired": "This episode has no identities planned. Select character identities in the source panel first.",
@@ -4098,6 +4174,56 @@
       "batchNoStartable": "All episodes are already running, awaiting review, or completed",
       "batchStartedToast": "Started two-stage autopilot concurrently for {{count}} episode(s)",
       "batchStartButton": "Run pending episodes ({{count}})"
+    },
+    "scriptBeatPreview": {
+      "assetKind": {
+        "identity": "Character",
+        "scene": "Scene",
+        "prop": "Prop",
+        "voice": "Voice",
+        "first_frame": "First Frame"
+      },
+      "batchFillMissingPrompts": "Fill missing prompts ({{count}})",
+      "batchGeneratingPrompts": "Updating...",
+      "batchRegenPrompts": "Regenerate video prompts",
+      "durationAssessmentTitle": "[Duration Assessment]",
+      "constraintSatisfied": "Meets constraints",
+      "languageLabel": "Language: ",
+      "defaultLanguage": "Mandarin",
+      "segmentConstraintLabel": "Segment limit: ",
+      "maxSegmentSeconds": "Max {{seconds}}s per segment",
+      "segmentsTotalLabel": "Segments / Total: ",
+      "segmentsTotalValue": "{{segments}} segments / {{seconds}}s",
+      "styleRatioLabel": "Style / Ratio: ",
+      "defaultStyle": "Default",
+      "assetManifestTitle": "[Asset Checklist]",
+      "assetReady": "Ready",
+      "assetPending": "Unbound",
+      "segmentLabel": "Segment {{number}}",
+      "segmentLabelWithTitle": "Segment {{number}} | {{title}}",
+      "shotCountBadge": "{{count}} shots",
+      "plannedDurationBadge": "Planned {{seconds}}s",
+      "promptReady": "Prompt ready",
+      "promptPending": "Prompt pending",
+      "syncingPrompt": "Updating...",
+      "syncPrompt": "Update video prompt",
+      "shotTitleFallback": "Seg {{beat}}-Shot {{shot}}",
+      "editShot": "Edit",
+      "fieldSubTitle": "Subtitle",
+      "fieldPlannedSeconds": "Planned (s)",
+      "fieldShotScale": "Shot scale",
+      "fieldCameraAngle": "Camera angle",
+      "fieldCameraMotion": "Camera motion",
+      "fieldShotContent": "Shot description",
+      "fieldSpokenText": "Dialogue / Monologue (keep verbatim)",
+      "cancelEdit": "Cancel",
+      "saveShot": "Save shot",
+      "shotBasicInfoLabel": "Shot basics: ",
+      "plannedSecondsShort": "Planned {{seconds}}s",
+      "defaultShotScale": "Medium shot",
+      "defaultCameraAngle": "Eye level",
+      "defaultCameraMotion": "Static",
+      "shotContentLabel": "Shot content: "
     }
   },
   "audioType": {
@@ -5499,6 +5625,29 @@
       "flagOff": "Off",
       "makeStory": "Make interactive story",
       "noVariablesHint": "Add a variable in 'Variables' (group header) first to set conditions / effects"
+    },
+    "templatePicker": {
+      "blank": "Blank Canvas",
+      "blankDesc": "Start empty and build at your own pace",
+      "groupLabel": "Script -> Script Generator",
+      "novel": "Novel Adaptation Drama",
+      "novelDesc": "Import from a novel, shape the script, then generate storyboards",
+      "original": "Original Script Drama",
+      "originalDesc": "Write from a blank script, then generate storyboards",
+      "subtitle": "Pick a starting point with Script and Script Generator already wired up",
+      "title": "Start from a Template",
+      "novelNodeName": "Novel Adaptation · Script",
+      "novelPrompt": "Adapt Chapter 1 of the imported novel into Episode 1 of a short drama: keep the core conflict and split it into 10 shots, each describing visuals, characters, and dialogue in one sentence.",
+      "originalNodeName": "Original Script",
+      "originalPrompt": "Write a 1-minute short drama script: rainy night, old train station, a late letter. Start with a synopsis, then split it into 10 shots.",
+      "storyboardGenNodeName": "Script Generator"
+    },
+    "vision": {
+      "overviewLabel": "Canvas visual overview"
+    },
+    "chatCommands": {
+      "clearCanvas": "Clear canvas",
+      "noClearableNodes": "There are no regular nodes or edges to clear on the canvas"
     }
   },
   "tool": {
@@ -6761,6 +6910,23 @@
     },
     "imageGenNode": {
       "billingRuleMissingSubmit": "Image generation did not start: billing rule is not configured. Please ask an administrator to set up the credit rule and try again."
+    },
+    "menuDesc": {
+      "audio": "Generate voiceovers, music, or sound effects",
+      "beatContext": "Add story context to a shot",
+      "htmlArtifact": "Build an interactive mini web widget",
+      "image": "Generate images with AI or edit image-to-image",
+      "interactiveAd": "Co-create an interactive ad with Xia Director",
+      "interactiveStory": "Co-create an interactive story with Xia Director",
+      "pano360Viewer": "Inspect 360° panoramic scenes",
+      "previz": "Block and preview camera staging",
+      "script": "Write script or storyboard text",
+      "textAnnotation": "Write notes, text, or prompts",
+      "threeDWorld": "Director-view 3D scene",
+      "upload": "Upload images or videos as assets",
+      "video": "Generate or edit video clips",
+      "videoBreakdown": "Analyze a reference video frame by frame",
+      "videoCompose": "Splice multiple clips into a finished video"
     }
   },
   "viewer": {
@@ -7140,7 +7306,17 @@
       "clearCaptureList": "Clear captures",
       "captureN": "Capture {{id}}",
       "downloadCaptureN": "Download capture {{id}}"
-    }
+    },
+    "zoomToolbar": "Zoom controls",
+    "zoomOut": "Zoom out",
+    "zoomIn": "Zoom in",
+    "zoomPercentLabel": "Current zoom {{percent}}%",
+    "resetView": "Reset view (100%)",
+    "downloadImage": "Download image",
+    "loadingMedia": "Loading…",
+    "loadFailed": "Failed to load media",
+    "retry": "Retry",
+    "noValidMedia": "No valid media to preview"
   },
   "split": {
     "title": "Extract Grid Cells",
@@ -7414,7 +7590,8 @@
       "modes": {
         "official": "Official",
         "custom": "Custom",
-        "hybrid": "Local + Official Hybrid"
+        "hybrid": "Local + Official Hybrid",
+        "officialCustom": "Custom Gateway (Official Slot)"
       },
       "fields": {
         "baseUrl": "New API URL",
@@ -7441,14 +7618,17 @@
         "mediaCatalogStatus": "Version {{version}} · {{count}} models · {{source}}",
         "mediaCatalogSources": {
           "bundled": "Bundled",
-          "remote": "Online update"
+          "remote": "Online update",
+          "gateway": "Current gateway"
         },
         "mediaCatalogAutoUpdate": "Automatically update official models",
         "mediaCatalogAutoUpdateHint": "Check periodically in the background and apply compatible updates immediately when Settings opens.",
         "mediaCatalogCheckNow": "Check for updates",
         "mediaCatalogUpdated": "The official media model catalog was updated.",
         "mediaCatalogUpToDate": "The official media model catalog is up to date.",
-        "mediaCatalogCheckFailed": "Could not check the official media model catalog. Try again later."
+        "mediaCatalogCheckFailed": "Could not check the official media model catalog. Try again later.",
+        "mediaCatalogBundledNote": "Bundled official relay catalog (independent of current gateway)",
+        "thirdPartyNote": "The current URL is not the official relay; text tasks will use the model entered below."
       },
       "brainclaw": {
         "tab": "BrainClaw (Recommended)",
@@ -8420,7 +8600,20 @@
         "decision_required": "Decision required",
         "unsupported": "Unsupported"
       }
-    }
+    },
+    "importModeLabel": "Import Mode",
+    "modeNative": "Native Lossless Install (Markdown Skill)",
+    "modeNativeHint": "Keeps SKILL.md and all references/assets verbatim with no AI rewriting or wait time. Invoke with / in chat after installation.",
+    "modeWorkflow": "Convert to Canvas Workflow (Workflow JSON)",
+    "modeWorkflowHint": "Uses AI to compile into native Skill + Recipes JSON for chaining automated multi-node canvas generation.",
+    "nativeBadge": "Native",
+    "nativeFileCount": "{{count}} files",
+    "nativeFilesLabel": "Preserved Files",
+    "nativeInstalledListTitle": "Installed Native Lossless Skills",
+    "nativeRemoved": "Native skill uninstalled.",
+    "nativeSubmitted": "Installed losslessly as a native skill. Type / in Freezone chat to invoke it.",
+    "recordNativeInstalled": "All documents preserved losslessly. Invoke in chat by typing",
+    "removeNative": "Uninstall"
   },
   "htmlArtifact": {
     "actionGenerate": "Generate webpage",

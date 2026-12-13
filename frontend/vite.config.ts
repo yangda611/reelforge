@@ -1,22 +1,16 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
 import { storyPlayerPlugin } from './build/storyPlayerPlugin';
-import { defineConfig, loadEnv } from "vite";
+import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { TanStackRouterVite } from "@tanstack/router-plugin/vite";
 import { execSync } from "node:child_process";
-import path from "path";
-
-// YYMMDD build-date prefix (UTC), e.g. "260420-". Prepended to every
-// version string so "what shipped when" is readable at a glance without
-// having to cross-reference the tag against a release log.
-function datePrefix(d: Date = new Date()): string {
-  const yy = String(d.getUTCFullYear()).slice(-2);
-  const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
-  const dd = String(d.getUTCDate()).padStart(2, "0");
-  return `${yy}${mm}${dd}-`;
-}
+import path from "node:path";
+import {
+  BUILD_ID_PLACEHOLDER,
+  stampDistBuildId,
+} from "./src/lib/deterministic-build-id";
 
 // The human-facing version, shown in the status bar. It is display-only —
 // never compare it across deploys (two builds can legitimately carry the same
@@ -43,32 +37,27 @@ function resolveAppVersion(): string {
   return DEFAULT_APP_VERSION;
 }
 
-// The deploy fingerprint. MUST differ between any two builds, because the
-// running app compares it against the deployed /version.json to decide whether
-// to nudge the user to refresh (see lib/version-update-watch.ts). Prefer
-// `git describe`, and fall back to the build timestamp so even a git-less
-// build still produces a value that changes — a constant here would silently
-// disable update detection.
-function resolveBuildId(): string {
-  try {
-    const described = execSync("git describe --tags --always --dirty", {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-    if (described) return `${datePrefix()}${described}`;
-  } catch {
-    // not a git checkout (e.g. source tarball) — fall through to the timestamp
-  }
-  return `${datePrefix()}${Date.now()}`;
+function deterministicBuildIdPlugin(appVersion: string): Plugin {
+  let resolvedOutDir = path.resolve(__dirname, "dist");
+  return {
+    name: "deterministic-build-id",
+    apply: "build",
+    configResolved(config) {
+      resolvedOutDir = path.resolve(config.root, config.build.outDir);
+    },
+    closeBundle() {
+      stampDistBuildId(resolvedOutDir, appVersion);
+    },
+  };
 }
 
-const APP_VERSION = resolveAppVersion();
-const BUILD_ID = resolveBuildId();
 const DEFAULT_API_TARGET = "http://127.0.0.1:8780";
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ mode, command }) => {
   const env = loadEnv(mode, process.cwd(), "");
   const apiTarget = env.VITE_API_URL || DEFAULT_API_TARGET;
+  const appVersion = resolveAppVersion();
+  const buildIdDefine = command === "build" ? BUILD_ID_PLACEHOLDER : "dev";
 
   return {
     plugins: [
@@ -76,25 +65,11 @@ export default defineConfig(({ mode }) => {
       TanStackRouterVite(),
       react(),
       tailwindcss(),
-      {
-        // Emit a tiny manifest the running app polls to detect deploys. The
-        // buildId written here is the SAME compile-time constant baked into the
-        // bundle via `define` below, so the running code can compare its own
-        // BUILD_ID against the deployed version.json — no fetched baseline,
-        // hence no seed race. `version` rides along for display/debugging only.
-        name: "emit-version-json",
-        generateBundle() {
-          this.emitFile({
-            type: "asset",
-            fileName: "version.json",
-            source: JSON.stringify({ version: APP_VERSION, buildId: BUILD_ID }),
-          });
-        },
-      },
+      deterministicBuildIdPlugin(appVersion),
     ],
     define: {
-      __APP_VERSION__: JSON.stringify(APP_VERSION),
-      __BUILD_ID__: JSON.stringify(BUILD_ID),
+      __APP_VERSION__: JSON.stringify(appVersion),
+      __BUILD_ID__: JSON.stringify(buildIdDefine),
     },
     resolve: {
       alias: {
@@ -114,6 +89,8 @@ export default defineConfig(({ mode }) => {
             if (id.includes("i18next") || id.includes("react-i18next")) return "i18n";
             if (id.includes("lucide-react")) return "icons";
             if (id.includes("pixi.js") || id.includes("@pixi")) return "pixi";
+            if (id.includes("/playcanvas/")) return "playcanvas";
+            if (id.includes("/inkjs/")) return "inkjs";
             // three 在本仓有两份且永不去重：预演台 pin 的 0.185.1，以及
             // @photo-sphere-viewer/core 硬依赖的 0.179.1（^0.179.0 收不下 0.185）。
             // 按 pnpm 解析出的版本目录分流，否则两份会挤进同一个 chunk，

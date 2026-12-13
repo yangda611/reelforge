@@ -1963,15 +1963,21 @@ class CodexThread:
             while True:
                 if user_input_calls:
                     deadline = total_deadline
+                    active_timeout_kind = "user-input"
                 else:
-                    deadline = min(
-                        total_deadline,
-                        (
-                            idle_deadline
-                            if saw_runtime_progress
-                            else first_progress_deadline
-                        ),
+                    progress_deadline = (
+                        idle_deadline
+                        if saw_runtime_progress
+                        else first_progress_deadline
                     )
+                    if total_deadline <= progress_deadline:
+                        deadline = total_deadline
+                        active_timeout_kind = "total"
+                    else:
+                        deadline = progress_deadline
+                        active_timeout_kind = (
+                            "idle" if saw_runtime_progress else "first-progress"
+                        )
                 remaining = deadline - loop.time()
                 try:
                     if remaining <= 0:
@@ -1984,7 +1990,7 @@ class CodexThread:
                     now = loop.time()
                     if user_input_calls:
                         timeout_kind = "user-input"
-                    elif now >= total_deadline:
+                    elif now >= total_deadline or active_timeout_kind == "total":
                         timeout_kind = "total"
                     elif saw_runtime_progress:
                         timeout_kind = "idle"

@@ -1972,7 +1972,7 @@ async def test_character_asset_preset_emits_missing_identity_slot_placeholders(
     }
     assert nodes["ref_character_identity_1"]["data"]["autoCommitOnGenerate"] is True
     portrait_prompt = nodes["ref_character_portrait_1"]["data"]["prompt"]
-    assert "Generate a face-only character identity reference portrait" in portrait_prompt
+    assert "Generate one live-action costume-fitting head-and-shoulders identity reference portrait" in portrait_prompt
     assert "FACIAL FEATURES TO CAPTURE" in portrait_prompt
     assert "二十多岁男性，眼神冷静" in portrait_prompt
     assert "VISUAL STYLE:" in portrait_prompt
@@ -1989,9 +1989,9 @@ async def test_character_asset_preset_emits_missing_identity_slot_placeholders(
     assert nodes["ref_identity_costume_1"]["data"]["autoCommitOnGenerate"] is True
     identity_prompt = nodes["ref_character_identity_1"]["data"]["prompt"]
     costume_prompt = nodes["ref_identity_costume_1"]["data"]["prompt"]
-    assert "Character identity reference sheet" in identity_prompt
+    assert "4-panel live-action character sheet" in identity_prompt
     assert "黑色作战服，身形挺拔" in identity_prompt
-    assert "PLAIN SOLID WHITE or LIGHT GRAY background ONLY" in identity_prompt
+    assert "FACE FRONT" in identity_prompt
     assert costume_prompt == identity_prompt
     assert ("ref_character_portrait_1", "ref_character_identity_1") in edges
     assert ("ref_identity_costume_1", "ref_character_identity_1") in edges
@@ -2266,7 +2266,7 @@ async def test_character_asset_preset_emits_age_variant_portrait_placeholder(
     }
     assert nodes["ref_identity_portrait_1"]["data"]["autoCommitOnGenerate"] is True
     identity_portrait_prompt = nodes["ref_identity_portrait_1"]["data"]["prompt"]
-    assert "Generate a face-only character identity reference portrait" in identity_portrait_prompt
+    assert "Generate one live-action costume-fitting head-and-shoulders identity reference portrait" in identity_portrait_prompt
     assert "FACIAL FEATURES TO CAPTURE" in identity_portrait_prompt
     assert "中年形态，眼角有细纹" in identity_portrait_prompt
     assert "VISUAL STYLE:" in identity_portrait_prompt

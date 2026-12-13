@@ -29,8 +29,8 @@ class MockEventSource {
     if (!this.listeners.has(type)) this.listeners.set(type, []);
     this.listeners.get(type)!.push(cb);
   }
-  dispatch(type: string, data: unknown) {
-    const evt = new MessageEvent(type, { data: JSON.stringify(data) });
+  dispatch(type: string, data: unknown, lastEventId = "") {
+    const evt = new MessageEvent(type, { data: JSON.stringify(data), lastEventId });
     this.listeners.get(type)?.forEach((cb) => cb(evt));
   }
   triggerError() {
@@ -55,6 +55,30 @@ afterEach(() => {
 });
 
 describe("stream-client", () => {
+  it("resumes v2 from the last data event and terminates immediately on auth_revoked", () => {
+    const revoked = vi.fn();
+    const client = createStreamClient({
+      streamPath: PROJECT_STREAM_PATH,
+      contractV2: true,
+      after: () => "9",
+      onEvent: vi.fn(),
+      onDelete: vi.fn(),
+      onHealth: vi.fn(),
+      onAuthRevoked: revoked,
+    });
+    client.start();
+    expect(MockEventSource.instances[0].url).toBe(`${PROJECT_STREAM_PATH}?contract=2&after=9`);
+    MockEventSource.instances[0].dispatch("task_updated", sampleTask({ version: "10" }), "10");
+    MockEventSource.instances[0].triggerError();
+    vi.advanceTimersByTime(1_000);
+    expect(MockEventSource.instances[1].url).toBe(`${PROJECT_STREAM_PATH}?contract=2&after=10`);
+    MockEventSource.instances[1].dispatch("auth_revoked", { reason: "unauthorized" });
+    expect(revoked).toHaveBeenCalledOnce();
+    expect(MockEventSource.instances[1].readyState).toBe(2);
+    vi.advanceTimersByTime(60_000);
+    expect(MockEventSource.instances).toHaveLength(2);
+    client.close();
+  });
   it("releases hidden task streams and rehydrates once healthy on resume", () => {
     const onReconnected = vi.fn();
     const client = createStreamClient({ streamPath: PROJECT_STREAM_PATH, onEvent: vi.fn(), onDelete: vi.fn(), onHealth: vi.fn(), onReconnected });

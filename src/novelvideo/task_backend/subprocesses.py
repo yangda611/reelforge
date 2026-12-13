@@ -335,6 +335,22 @@ def kill_task_processes(task_id: str) -> int:
     return killed
 
 
+def kill_all_tracked_processes() -> int:
+    with _REGISTRY_LOCK:
+        processes = {
+            proc
+            for group in _PROCESSES_BY_TASK.values()
+            for proc in group
+        }
+    killed = 0
+    for proc in processes:
+        if proc.poll() is None:
+            _mark_cancel_killed(proc)
+            _kill_process_group(proc)
+            killed += 1
+    return killed
+
+
 def _scope_from_envelope(envelope: dict[str, Any] | None) -> dict[str, Any]:
     if envelope is None:
         return dict(_TASK_PROCESS_SCOPE.get() or {})
@@ -419,6 +435,7 @@ def run_project_subprocess(
     egress_context: TrustedEgressContext | None = None,
     restricted_policy: RestrictedSubprocessPolicy | None = None,
     poll_seconds: float = 0.1,
+    cancel_event: threading.Event | None = None,
 ) -> subprocess.CompletedProcess:
     """Run a subprocess in its own process group and kill it on cancel/deadline."""
     # 这里**不**回落到作用域身份：本参数的含义是「调用方已为这条组织命令备好
@@ -437,10 +454,16 @@ def run_project_subprocess(
         context=egress_context,
         policy=restricted_policy,
     )
+    if args and args[0] in {"ffmpeg", "ffprobe"}:
+        from novelvideo.utils.ffmpeg import resolve_media_tool
+
+        args = [resolve_media_tool(args[0], env=env), *args[1:]]
     scope = _scope_from_envelope(envelope)
     task_id = str(scope.get("task_id") or "")
     deadline = _deadline_for(scope, timeout)
     timeout_seconds = _optional_int(scope.get("timeout_seconds"))
+    if (cancel_event is not None and cancel_event.is_set()) or _cancel_requested_sync(scope):
+        raise TaskCancelled()
 
     stdout = subprocess.PIPE if capture_output else None
     stderr = subprocess.PIPE if capture_output else None
@@ -470,7 +493,7 @@ def run_project_subprocess(
                     timeout_seconds=timeout_seconds
                     or int(timeout or DEFAULT_PROJECT_TASK_TIMEOUT_SECONDS)
                 )
-            if _cancel_requested_sync(scope):
+            if (cancel_event is not None and cancel_event.is_set()) or _cancel_requested_sync(scope):
                 _kill_process_group(proc)
                 with contextlib.suppress(Exception):
                     proc.communicate(timeout=1)
@@ -505,4 +528,24 @@ def run_project_subprocess(
             except subprocess.TimeoutExpired:
                 continue
     finally:
+        if proc.poll() is None:
+            _kill_process_group(proc)
+            with contextlib.suppress(Exception):
+                proc.communicate(timeout=1)
         _unregister_process(task_id, proc)
+
+
+async def run_project_subprocess_async(args: Sequence[str], **kwargs) -> subprocess.CompletedProcess:
+    """Cancel and reap the child when its awaiting task is cancelled."""
+    from novelvideo.utils.async_ops import wait_for_task_completion
+
+    cancel_event = threading.Event()
+    worker = asyncio.create_task(
+        asyncio.to_thread(run_project_subprocess, args, cancel_event=cancel_event, **kwargs)
+    )
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError as exc:
+        cancel_event.set()
+        await wait_for_task_completion(worker, exc)
+        raise

@@ -3,8 +3,9 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { getFreezoneCanvas, putFreezoneCanvas } from "@/api/canvas";
+import { getFreezoneCanvas, patchFreezoneCanvas, putFreezoneCanvas } from "@/api/canvas";
 import { ApiError } from "@/api/client";
+import { useAuthStore } from "@/stores/auth-store";
 import {
   FREEZONE_HYDRATE_RELEASE_GRACE_MS,
   FREEZONE_HYDRATE_SETTLED_REUSE_MS,
@@ -38,6 +39,7 @@ vi.mock("@/api/canvas", async (importOriginal) => {
   return {
     ...actual,
     getFreezoneCanvas: vi.fn(),
+    patchFreezoneCanvas: vi.fn(),
     putFreezoneCanvas: vi.fn(),
   };
 });
@@ -55,10 +57,12 @@ describe("useCanvasSync hydrate lifecycle", () => {
     vi.useRealTimers();
     vi.mocked(getFreezoneCanvas).mockReset();
     vi.mocked(putFreezoneCanvas).mockReset();
-    vi.mocked(putFreezoneCanvas).mockResolvedValue({
+    vi.mocked(patchFreezoneCanvas).mockReset().mockRejectedValue(new ApiError("method", 405, {}));
+    vi.mocked(putFreezoneCanvas).mockImplementation(async (_project, _canvas, payload) => ({
       saved: true,
-      revision: 2,
-    });
+      revision: (payload.base_revision ?? 1) + 1,
+    }));
+    useAuthStore.setState({ username: null });
     setViewportSpy.mockClear();
     vi.unstubAllGlobals();
     window.localStorage.clear();
@@ -1977,7 +1981,7 @@ describe("useCanvasSync hydrate lifecycle", () => {
     hook.unmount();
   });
 
-  it("clears drafts after successful autosave and backup-pending saves, but keeps them on fatal errors", async () => {
+  it("clears drafts after a save receipt and keeps them when the result is unconfirmed", async () => {
     vi.useFakeTimers();
     vi.mocked(getFreezoneCanvas).mockResolvedValue({
       nodes: [],
@@ -2022,6 +2026,9 @@ describe("useCanvasSync hydrate lifecycle", () => {
       vi.advanceTimersByTime(500);
       await Promise.resolve();
     });
+    expect(readCanvasDraft("project-a", "save_result_user_eric")).not.toBeNull();
+    expect(hook.result.current.status).toBe("save-error");
+    await act(async () => { await hook.result.current.retrySave(); });
     expect(readCanvasDraft("project-a", "save_result_user_eric")).toBeNull();
 
     vi.mocked(putFreezoneCanvas).mockRejectedValueOnce(
@@ -2042,6 +2049,72 @@ describe("useCanvasSync hydrate lifecycle", () => {
     expect(readCanvasDraft("project-a", "save_result_user_eric")).not.toBeNull();
 
     hook.unmount();
+  });
+
+  it("replays the original PATCH on 500 without a GET or PUT and then saves later edits", async () => {
+    useCanvasStore.getState().setCanvasData(Array.from({ length: 12 }, (_, i) => ({
+      id: `baseline-${i}`, type: CANVAS_NODE_TYPES.upload, position: { x: i, y: i }, data: {},
+    })), []);
+    const baseline = useCanvasStore.getState().nodes;
+    vi.mocked(getFreezoneCanvas).mockResolvedValue({ nodes: baseline, edges: [], revision: 7 });
+    vi.mocked(patchFreezoneCanvas)
+      .mockRejectedValueOnce(new ApiError("save interrupted", 500, {}))
+      .mockImplementation(async (_p, _c, payload) => ({ saved: true, revision: payload.base_revision + 1, client_save_id: payload.client_save_id }));
+    const hook = renderHook(() => useCanvasSync("project-a", "retry_patch"));
+    await waitFor(() => expect(hook.result.current.status).toBe("ready"));
+    await act(async () => {
+      useCanvasStore.getState().addNode(CANVAS_NODE_TYPES.upload, { x: 1, y: 1 }, {});
+      await hook.result.current.flush();
+    });
+    expect(hook.result.current.status).toBe("save-error");
+    expect(hook.result.current.readConflictSnapshot()?.nodes).toHaveLength(13);
+    await act(async () => {
+      useCanvasStore.getState().addNode(CANVAS_NODE_TYPES.upload, { x: 2, y: 2 }, {});
+      await hook.result.current.retrySave();
+    });
+    const bodies = vi.mocked(patchFreezoneCanvas).mock.calls.map(([, , body]) => body);
+    expect(bodies).toHaveLength(3);
+    expect(bodies[0]).toEqual(bodies[1]);
+    expect(bodies[1].base_revision).toBe(7);
+    expect(bodies[2].base_revision).toBe(8);
+    expect(bodies[2].client_save_id).not.toBe(bodies[1].client_save_id);
+    expect(putFreezoneCanvas).not.toHaveBeenCalled();
+    expect(getFreezoneCanvas).toHaveBeenCalledOnce();
+    expect(useCanvasStore.getState().nodes).toHaveLength(14);
+  });
+
+  it("keeps a 409 draft through a failed reload and isolates equal canvas ids across projects", async () => {
+    useAuthStore.setState({ username: "alice" });
+    const node = { id: "server-node", type: CANVAS_NODE_TYPES.upload, position: { x: 0, y: 0 }, data: {} };
+    vi.mocked(getFreezoneCanvas).mockResolvedValue({ nodes: [], edges: [], revision: 7 });
+    vi.mocked(putFreezoneCanvas).mockRejectedValueOnce(new ApiError("conflict", 409, {
+      detail: { code: "canvas_revision_conflict", current_revision: 8 },
+    }));
+    const hook = renderHook(({ project }) => useCanvasSync(project, "shared_canvas"), {
+      initialProps: { project: "project-a" },
+    });
+    await waitFor(() => expect(hook.result.current.status).toBe("ready"));
+    await act(async () => {
+      useCanvasStore.getState().addNode(CANVAS_NODE_TYPES.upload, { x: 1, y: 1 }, {});
+      await hook.result.current.flush();
+    });
+    expect(hook.result.current.status).toBe("conflict");
+    expect(putFreezoneCanvas).toHaveBeenCalledOnce();
+    expect(hook.result.current.snapshotPersisted).toBe(true);
+    vi.mocked(getFreezoneCanvas).mockRejectedValueOnce(new ApiError("read failed", 500, {}));
+    await act(async () => { await hook.result.current.discardAndReload(); });
+    expect(hook.result.current.status).toBe("conflict");
+    expect(hook.result.current.readConflictSnapshot()?.nodes).toHaveLength(1);
+    hook.rerender({ project: "project-b" });
+    await waitFor(() => expect(hook.result.current.hydratedProject).toBe("project-b"));
+    expect(hook.result.current.readConflictSnapshot()).toBeNull();
+    hook.rerender({ project: "project-a" });
+    await waitFor(() => expect(hook.result.current.status).toBe("conflict"));
+    vi.mocked(getFreezoneCanvas).mockResolvedValueOnce({ nodes: [node], edges: [], revision: 8 });
+    await act(async () => { await hook.result.current.discardAndReload(); });
+    expect(hook.result.current.status).toBe("ready");
+    expect(useCanvasStore.getState().nodes.map((item) => item.id)).toEqual([node.id]);
+    expect(hook.result.current.readConflictSnapshot()).toBeNull();
   });
 
   it("drafts and saves shot metadata-only changes", async () => {

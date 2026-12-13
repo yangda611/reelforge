@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import { BookOpen } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -26,21 +27,17 @@ interface EpisodeSourceEditorLabels {
 
 interface EpisodeSourceEditorProps {
   rawContent: string;
-  sourceText: string;
+  draft: string;
   labels: EpisodeSourceEditorLabels;
   disabled?: boolean;
-  saving?: boolean;
   headerRight?: React.ReactNode;
-  onSave: (value: string) => void | Promise<void>;
+  onChange: (value: string) => void;
+  onBlur: () => void;
   className?: string;
 }
 
-function normalizeSourceText(value: string): string {
-  return value.replace(/\r\n?/g, "\n");
-}
-
 function countNonEmptyParagraphs(value: string): number {
-  const normalized = normalizeSourceText(value).trim();
+  const normalized = value.trim();
   if (!normalized) return 0;
   return normalized
     .split(/\n+/)
@@ -50,32 +47,20 @@ function countNonEmptyParagraphs(value: string): number {
 
 export function EpisodeSourceEditor({
   rawContent,
-  sourceText,
+  draft,
   labels,
   disabled = false,
-  saving = false,
   headerRight,
-  onSave,
+  onChange,
+  onBlur,
   className,
 }: EpisodeSourceEditorProps) {
-  void saving;
-  const [draft, setDraft] = useState(() => normalizeSourceText(sourceText));
+  const { t } = useTranslation();
   const [rawOpen, setRawOpen] = useState(false);
 
-  useEffect(() => {
-    setDraft(normalizeSourceText(sourceText));
-  }, [sourceText]);
-
   const trimmedDraft = draft.trim();
-  const savedTrimmed = normalizeSourceText(sourceText).trim();
   const charCount = trimmedDraft.length;
   const paragraphCount = countNonEmptyParagraphs(draft);
-
-  const commitValue = (rawValue: string) => {
-    const nextTrimmed = normalizeSourceText(rawValue).trim();
-    if (nextTrimmed === savedTrimmed) return;
-    void onSave(nextTrimmed);
-  };
 
   return (
     <div className={cn("space-y-4", className)}>
@@ -87,7 +72,7 @@ export function EpisodeSourceEditor({
             </h2>
             <span className="text-[11px] text-muted-foreground/68">
               ({labels.sourceMeta(charCount)}
-              {paragraphCount > 0 ? ` · ${paragraphCount} 段` : ""})
+              {paragraphCount > 0 ? ` · ${t("episode.script.paragraphCount", { count: paragraphCount })}` : ""})
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -111,8 +96,8 @@ export function EpisodeSourceEditor({
           disabled={disabled}
           rows={14}
           placeholder={labels.sourcePlaceholder}
-          onChange={(event) => setDraft(event.target.value)}
-          onBlur={(event) => commitValue(event.target.value)}
+          onChange={(event) => onChange(event.target.value)}
+          onBlur={onBlur}
           className={cn(
             "ui-scrollbar min-h-[280px] w-full resize-y rounded-[12px] border border-white/[0.08] bg-[#0d0e14] px-3.5 py-2.5 text-[13px] leading-relaxed text-foreground outline-none transition-[border-color,box-shadow] duration-150",
             "placeholder:text-muted-foreground/50 hover:border-white/[0.14] focus:border-[var(--accent)]/60 focus:ring-[3px] focus:ring-[var(--accent)]/15",

@@ -102,6 +102,16 @@ def _chat_run_lock_project_for_turn(
     return f"freezone:{project}:agent:{agent_id}"
 
 
+def _extended_windows_path(path: Path) -> Path:
+    """Apply Windows extended-length path prefix when needed without external imports."""
+    value = str(path)
+    if os.name != "nt" or value.startswith("\\\\?\\"):
+        return path
+    if value.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + value[2:])
+    return Path("\\\\?\\" + str(path.absolute()))
+
+
 def chat_run_lock_path(directory: Path, project: str) -> Path:
     digest = hashlib.sha256(_chat_run_lock_key(project).encode("utf-8")).hexdigest()
     return directory / f"{digest}.lock"
@@ -111,7 +121,7 @@ def read_chat_run_lock_file(
     path: Path,
 ) -> tuple[str | None, str | None, int | None, datetime | None, datetime | None]:
     try:
-        value = path.read_text(encoding="utf-8")
+        value = _extended_windows_path(path).read_text(encoding="utf-8")
     except OSError:
         return None, None, None, None, None
     return _parse_chat_run_lock(value)
@@ -119,18 +129,22 @@ def read_chat_run_lock_file(
 
 def remove_chat_run_lock_file(path: Path) -> None:
     try:
-        path.unlink()
+        _extended_windows_path(path).unlink()
     except FileNotFoundError:
         pass
 
 
 def atomic_write_chat_run_lock_file(path: Path, payload: str) -> None:
-    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+    tmp_path = path.with_name(
+        f".{path.stem[:16]}.{os.getpid()}.{uuid.uuid4().hex[:12]}.tmp"
+    )
+    ext_tmp = _extended_windows_path(tmp_path)
+    ext_target = _extended_windows_path(path)
     try:
-        tmp_path.write_text(payload, encoding="utf-8")
-        tmp_path.replace(path)
+        ext_tmp.write_text(payload, encoding="utf-8")
+        ext_tmp.replace(ext_target)
     finally:
-        tmp_path.unlink(missing_ok=True)
+        ext_tmp.unlink(missing_ok=True)
 
 
 def chat_run_lock_payload(lock_id: str, *, started_at: str | None = None) -> str:
@@ -149,7 +163,7 @@ def chat_run_lock_payload(lock_id: str, *, started_at: str | None = None) -> str
 
 def chat_run_lock_file_is_new(path: Path) -> bool:
     try:
-        mtime = path.stat().st_mtime
+        mtime = _extended_windows_path(path).stat().st_mtime
     except FileNotFoundError:
         return False
     except OSError:
@@ -189,7 +203,11 @@ def acquire_chat_run_lock(
     payload_bytes = chat_run_lock_payload(lock_id).encode("utf-8")
     for _attempt in range(3):
         try:
-            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            fd = os.open(
+                str(_extended_windows_path(path)),
+                os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                0o600,
+            )
         except FileExistsError:
             existing_lock_id, owner_id, owner_pid, started_at, updated_at = (
                 read_chat_run_lock_file(path)

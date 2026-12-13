@@ -3,7 +3,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { act, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { CancelledError } from "@tanstack/query-core";
 import { I18nextProvider, initReactI18next } from "react-i18next";
 import i18next from "i18next";
 import { http, HttpResponse } from "msw";
@@ -209,23 +208,22 @@ describe("TaskCenterProvider", () => {
     expect(queryClient.getQueryData(queryKeys.tasks("demo"))).toBeDefined();
   });
 
-  it("does not report React Query hydrate cancellation as a task-center failure", async () => {
+  it("starts a fresh GET over a hot cache and aborts the in-flight request on cleanup", async () => {
     const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
+      defaultOptions: { queries: { retry: false, staleTime: 300_000 } },
     });
-    const fetchSpy = vi
-      .spyOn(queryClient, "fetchQuery")
-      .mockRejectedValue(new CancelledError());
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
-
-    render(<Harness queryClient={queryClient} />);
-
-    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalled());
-    expect(
-      errorSpy.mock.calls.some((call) => call[0] === "[task-center] hydrate failed"),
-    ).toBe(false);
-
-    errorSpy.mockRestore();
+    queryClient.setQueryData(queryKeys.tasks("demo"), { ok: true, data: [] });
+    let observedSignal: AbortSignal | undefined;
+    server.use(http.get("*/api/v1/projects/demo/tasks", async ({ request }) => {
+      observedSignal = request.signal;
+      await new Promise<void>((resolve) => request.signal.addEventListener("abort", () => resolve(), { once: true }));
+      return HttpResponse.json({ ok: true, data: [] });
+    }));
+    const view = render(<Harness queryClient={queryClient} />);
+    await vi.waitFor(() => expect(observedSignal).toBeDefined());
+    view.unmount();
+    expect(observedSignal?.aborted).toBe(true);
+    expect(MockEventSource.instances).toHaveLength(0);
   });
 
   it("clears the project task query cache when the user logs out", async () => {

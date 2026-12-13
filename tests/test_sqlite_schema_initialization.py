@@ -14,7 +14,7 @@ from novelvideo.sqlite_store import (
     _PROJECT_STORE_SCHEMA_VERSION,
     SQLiteStore,
 )
-from novelvideo.task_state import TaskStateManager
+from novelvideo.task_state import _TASK_STATE_SCHEMA_VERSION, TaskStateManager
 
 
 def _initialize_shared_project_db(
@@ -128,7 +128,7 @@ def test_legacy_task_schema_is_upgraded_and_marked(tmp_path):
         assert conn.execute(
             "SELECT version FROM novelvideo_schema_components "
             "WHERE component = 'task_state'"
-        ).fetchone() == (1,)
+        ).fetchone() == (_TASK_STATE_SCHEMA_VERSION,)
         assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
     finally:
         conn.close()
@@ -311,7 +311,7 @@ def test_task_and_project_schema_initialize_safely_across_processes(tmp_path):
                 "SELECT component, version FROM novelvideo_schema_components"
             ).fetchall()
         )
-        assert components["task_state"] == 1
+        assert components["task_state"] == _TASK_STATE_SCHEMA_VERSION
         # Track the constant rather than a literal, so a schema bump does
         # not silently make this assertion stale.
         assert components["project_store"] == _PROJECT_STORE_SCHEMA_VERSION
@@ -475,5 +475,5 @@ def test_old_task_schema_request_does_not_poison_recreated_project(
             conn.execute(
                 "SELECT version FROM novelvideo_schema_components WHERE component = 'task_state'"
             ).fetchone()[0]
-            == 1
+            == _TASK_STATE_SCHEMA_VERSION
         )

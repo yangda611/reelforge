@@ -412,7 +412,7 @@ def test_literal_script_writer_uses_literal_newapi_env(monkeypatch):
     assert model_calls == [("LITERAL_BEAT_META_MODEL", None)]
     assert settings_calls == [()]
     assert agent_kwargs["model"] == "literal-model"
-    assert agent_kwargs["name"] == "逐行剧本分镜标注师"
+    assert agent_kwargs["name"] == "连续镜头规划师"
     assert agent_kwargs["output_type"] is literal_script_writing.LiteralBeatMetaOutput
     assert agent_kwargs["output_retries"] == 2
 
@@ -442,5 +442,5 @@ def test_seedance2_prompt_composer_uses_newapi_composer_model_env(monkeypatch):
     assert agent_kwargs["model"] == "composer-model"
     assert "model_settings" not in agent_kwargs
     assert agent_kwargs["name"] == "Seedance 2.0 Prompt Composer"
-    assert agent_kwargs["output_type"] is str
+    assert agent_kwargs["output_type"] is seedance2_prompt.Seedance2PromptComposerOutput
     assert "output_retries" not in agent_kwargs

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
-import { useRouterState } from "@tanstack/react-router";
 import { ReactFlowProvider } from "@xyflow/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { SupertaleProjectSummary } from "@/api/projects";
 import { GlobalErrorDialog } from "@/components/GlobalErrorDialog";
+import { QueryLoadError } from "@/components/query-load-error";
 import {
   subscribeOpenGlobalErrorDialog,
   type GlobalErrorDialogDetail,
@@ -22,6 +22,8 @@ type FreezoneCanvasRootProps = {
   project: string;
   /** 画布是否是当前正在看的页面；false 表示被 FreezoneCanvasHost 保活在后台。 */
   active: boolean;
+  canvasParam: string | null;
+  composeParam: string | null;
 };
 
 /**
@@ -32,29 +34,13 @@ type FreezoneCanvasRootProps = {
 export default function FreezoneCanvasRoot({
   project,
   active,
+  canvasParam,
+  composeParam,
 }: FreezoneCanvasRootProps) {
   const { t } = useTranslation();
   const username = useAuthStore((state) => state.username);
-  const { data: projects, isLoading: projectsLoading } = useAllProjectSummaries();
+  const { data: projects, error, isFetching, refetch } = useAllProjectSummaries();
   const [globalError, setGlobalError] = useState<GlobalErrorDialogDetail | null>(null);
-
-  // Read `?canvas` from the router's location so it stays consistent with an
-  // in-flight navigation (tanstack throttles history onto a microtask, so
-  // window.location — and any raw readUrl() — lags a queued canvas switch).
-  // This subscription also re-renders the route when the canvas param changes,
-  // replacing the old raw popstate listener.
-  const canvasParam = useRouterState({
-    select: (s) => {
-      const canvas = (s.location.search as { canvas?: unknown }).canvas;
-      return typeof canvas === "string" && canvas.length > 0 ? canvas : null;
-    },
-  });
-  const composeParam = useRouterState({
-    select: (s) => {
-      const compose = (s.location.search as { compose?: unknown }).compose;
-      return typeof compose === "string" && compose.length > 0 ? compose : null;
-    },
-  });
 
   useEffect(() => subscribeOpenGlobalErrorDialog(setGlobalError), []);
 
@@ -96,10 +82,14 @@ export default function FreezoneCanvasRoot({
   // 项目列表还没到手就先转圈。少了这一支，请求失败（projects 是 undefined 但
   // 已经不在 pending）会直接掉进下面的「项目未找到」，把一次网络错误说成这个
   // 项目不存在。
-  if (projectsLoading || !projects) {
+  if (!projects || (error && !matchedProject)) {
     return (
       <div className="flex h-full w-full items-center justify-center bg-bg-dark text-text-muted">
-        <div className="h-8 w-8 animate-spin rounded-full border-4 border-accent border-t-transparent" />
+        {error ? (
+          <QueryLoadError cached={false} fetching={isFetching} retry={refetch} />
+        ) : (
+          <div className="h-8 w-8 animate-spin rounded-full border-4 border-accent border-t-transparent" />
+        )}
       </div>
     );
   }
@@ -125,7 +115,7 @@ export default function FreezoneCanvasRoot({
   }
 
   return (
-    <ReactFlowProvider>
+    <ReactFlowProvider key={username}>
       <div className="h-full w-full bg-bg-dark">
         <FreezoneShell
           project={matchedProject}
@@ -133,6 +123,9 @@ export default function FreezoneCanvasRoot({
           active={active}
           composeNodeId={active ? composeParam : null}
         />
+        {active && error && (
+          <QueryLoadError cached fetching={isFetching} retry={refetch} className="absolute right-4 top-4 z-20 rounded-lg bg-surface p-2 shadow-lg" />
+        )}
         <GlobalErrorDialog
           isOpen={Boolean(globalError)}
           title={globalError?.title ?? ""}

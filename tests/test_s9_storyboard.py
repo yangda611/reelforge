@@ -1756,7 +1756,7 @@ async def test_s9_stage1_two_pass_parallel_continuity_bible_and_selective_repair
 
 async def test_s9_stage2_single_wave_with_continuity_bible_shot_handoffs_and_callback(monkeypatch):
     import asyncio
-    from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+    from pydantic_ai.models.function import FunctionModel
 
     from novelvideo import config as cfg_mod
     from novelvideo.s9_storyboard import (

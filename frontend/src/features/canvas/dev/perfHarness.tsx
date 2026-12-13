@@ -137,16 +137,16 @@ function seedScene(
       : null;
     if (kind === 2) {
       seed.addNode(CANVAS_NODE_TYPES.video, position, {
-        displayName: `视频${index + 1}`,
+        displayName: `Video ${index + 1}`,
         videoUrl: withMedia ? VIDEO_URL : null,
         previewImageUrl: imageUrl,
         durationMs: 4000,
       });
     } else {
       seed.addNode(CANVAS_NODE_TYPES.imageGen, position, {
-        displayName: `图片${index + 1}`,
+        displayName: `Image ${index + 1}`,
         imageUrl,
-        prompt: "一张电影感剧照，暖色灯光，浅景深",
+        prompt: "A cinematic film still, warm lighting, shallow depth of field",
       });
     }
   }

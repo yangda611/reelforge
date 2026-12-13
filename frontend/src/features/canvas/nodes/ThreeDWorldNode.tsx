@@ -66,9 +66,9 @@ import {
 } from '@/features/canvas/domain/directorWorldSources';
 import { setDirectorWorldSceneSaveHandler } from '@/features/canvas/domain/directorWorldSceneSaveRegistry';
 import {
-  ThreeDDirectorDialog,
+  LazyThreeDDirectorDialog as ThreeDDirectorDialog,
   type ThreeDDirectorCaptureMeta,
-} from '@/features/viewer-kit/three-d/ThreeDDirectorDialog';
+} from '@/features/viewer-kit/three-d/LazyThreeDDirectorDialog';
 import type { ThreeDSceneSnapshot } from '@/features/viewer-kit/three-d/engine/viewerApp';
 import type {
   DirectorControlFrameBundle,

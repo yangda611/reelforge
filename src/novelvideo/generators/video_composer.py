@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from novelvideo.config import get_video_config
 from novelvideo.task_backend.cancel import TaskCancelled, TaskTimedOut
 from novelvideo.task_backend.subprocesses import run_project_subprocess
+from novelvideo.utils.ffmpeg import escape_ffmpeg_filter_path
 
 
 def _run_video_subprocess(cmd: list[str], *, timeout: int = 2 * 60 * 60) -> subprocess.CompletedProcess:
@@ -35,7 +36,7 @@ def _drawtext_fontfile_arg() -> str:
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     ):
         if os.path.exists(path):
-            return f":fontfile={path}"
+            return f":fontfile={escape_ffmpeg_filter_path(path)}"
     return ""
 
 
@@ -338,7 +339,7 @@ class VideoComposer:
                 "-i",
                 f"anullsrc=r=44100:cl=stereo:d={duration}",
                 "-vf",
-                f"drawtext=textfile={text_file}:fontcolor=white:fontsize=72:"
+                f"drawtext=textfile={escape_ffmpeg_filter_path(text_file)}:fontcolor=white:fontsize=72:"
                 f"x=(w-text_w)/2:y=(h-text_h)/2{_drawtext_fontfile_arg()}",
                 "-c:v",
                 self.codec,
@@ -390,7 +391,7 @@ class VideoComposer:
                 "-i",
                 f"anullsrc=r=44100:cl=stereo:d={duration}",
                 "-vf",
-                f"drawtext=textfile={text_file}:fontcolor=white:fontsize=48:"
+                f"drawtext=textfile={escape_ffmpeg_filter_path(text_file)}:fontcolor=white:fontsize=48:"
                 f"x=(w-text_w)/2:y=(h-text_h)/2{_drawtext_fontfile_arg()}",
                 "-c:v",
                 self.codec,
@@ -516,7 +517,7 @@ class VideoComposer:
                 "-i",
                 video_path,
                 "-vf",
-                f"subtitles={subtitle_path}:force_style='{style}'",
+                f"subtitles=filename={escape_ffmpeg_filter_path(subtitle_path)}:force_style='{style}'",
                 "-c:a",
                 "copy",
                 output_path,

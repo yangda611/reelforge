@@ -55,8 +55,8 @@ describe("script workflow canonical contract", () => {
     );
     expect(route).toContain("backendErrorToastMessage(error, t)");
     expect(route).toContain('spine_template === "narrated"');
-    expect(route).toContain("initializedSourceRef");
-    expect(route).toContain("ensureBeatSourceText");
+    expect(route).toContain("useEpisodeSourceDraft");
+    expect(route).toContain("withSavedSource");
     expect(route).toContain("handleGenerateRewrite");
     expect(route).toContain("scriptTask.start");
     expect(route).toContain("scriptTask.stop");

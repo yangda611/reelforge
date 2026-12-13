@@ -36,7 +36,7 @@ def test_create_staging_prop_agent_uses_request_model_config(monkeypatch) -> Non
         "api_key": "request-key",
         "base_url": "https://request.example/v1",
         "timeout_seconds": 45.0,
-        "profile": None,
+        "profile": config._get_newapi_text_model_profile("request-model"),
     }
     assert captured["agent_model"] is model_instance
 

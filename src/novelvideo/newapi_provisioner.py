@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import inspect
 import os
@@ -597,7 +598,7 @@ def open_newapi_db(cfg: NewApiProvisionerConfig) -> NewApiDB:
             import psycopg
         except ImportError as exc:
             raise RuntimeError("missing dependency: install psycopg[binary]") from exc
-        return NewApiDB("postgres", psycopg.connect(dsn))
+        return NewApiDB("postgres", psycopg.connect(dsn, connect_timeout=5))
 
     if dsn.startswith("mysql://"):
         try:
@@ -613,6 +614,9 @@ def open_newapi_db(cfg: NewApiProvisionerConfig) -> NewApiDB:
             database=unquote(parsed.path.lstrip("/")),
             charset="utf8mb4",
             autocommit=False,
+            connect_timeout=5,
+            read_timeout=5,
+            write_timeout=5,
         )
         return NewApiDB("mysql", conn)
 
@@ -829,23 +833,29 @@ def ensure_admin_access_token(cfg: NewApiProvisionerConfig) -> AdminToken:
     try:
         wait_for_newapi(cfg)
         user = wait_for_admin_user(db, cfg)
-        access_token = str(user.get("access_token") or "").strip()
-        token_created = False
-        if not access_token:
-            access_token = random_token()
-            db.exec(
-                "update users set access_token = ? where id = ?",
-                (access_token, user["id"]),
-            )
-            token_created = True
-        admin = AdminToken(
-            admin_user_id=int(user["id"]),
-            admin_username=str(user["username"]),
-            access_token=access_token,
-            token_created=token_created,
-        )
+        admin = _admin_token_for_user(db, user)
         verify_admin_api(cfg, admin)
         return admin
+    finally:
+        db.close()
+
+
+def _admin_token_for_user(db: NewApiDB, user: dict[str, Any]) -> AdminToken:
+    access_token = str(user.get("access_token") or "").strip()
+    created = not access_token
+    if created:
+        access_token = random_token()
+        db.exec("update users set access_token = ? where id = ?", (access_token, user["id"]))
+    return AdminToken(int(user["id"]), str(user["username"]), access_token, created)
+
+
+def _read_ready_admin_token(cfg: NewApiProvisionerConfig) -> AdminToken:
+    db = open_newapi_db(cfg)
+    try:
+        user = find_admin_user(db, cfg)
+        if user is None:
+            raise RuntimeError("admin user not found; initialize NewAPI or create root user first")
+        return _admin_token_for_user(db, user)
     finally:
         db.close()
 
@@ -1898,6 +1908,108 @@ def upsert_channel(
         "channelId": existing["id"],
         "sentPayload": update_payload,
     }
+
+
+class AsyncNewApiChannels:
+    """Cancellable NewAPI channel operations for web request handlers."""
+
+    def __init__(self, cfg: NewApiProvisionerConfig, client: httpx.AsyncClient):
+        require_newapi_admin_service(cfg)
+        self.cfg = cfg
+        self.client = client
+        self.headers: dict[str, str] = {}
+
+    async def connect(self) -> None:
+        admin = await asyncio.to_thread(_read_ready_admin_token, self.cfg)
+        self.headers = admin_headers(admin)
+
+    async def _request(self, method: str, path: str, **kwargs):
+        response = await self.client.request(
+            method, self.cfg.admin_base_url + "/api/channel/" + path, headers=self.headers, **kwargs,
+        )
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        return response.status_code, body
+
+    async def list(self) -> list[dict[str, Any]]:
+        entries = []
+        for page in range(1, 21):
+            status, body = await self._request("GET", "", params={"p": page, "page_size": 100})
+            if status >= 400:
+                raise RuntimeError(f"list channels failed: HTTP {status}")
+            require_newapi_success(body, "list channels")
+            batch = channel_items(body)
+            entries.extend(batch)
+            if len(batch) < 100:
+                break
+        return entries
+
+    @staticmethod
+    def _matching(entries: list, name: str, channel_type: int) -> dict | None:
+        return max(
+            (entry for entry in entries
+             if entry.get("name") == name and int(entry.get("type") or 0) == channel_type),
+            key=lambda entry: int(entry.get("id") or 0), default=None,
+        )
+
+    async def _detail(self, channel_id) -> dict:
+        status, body = await self._request("GET", str(int(channel_id)))
+        if status >= 400:
+            raise RuntimeError(f"get channel failed: HTTP {status}")
+        require_newapi_success(body, "get channel")
+        detail = response_data(body)
+        if not isinstance(detail, dict):
+            raise RuntimeError("get channel failed: missing data")
+        return detail
+
+    async def _update(self, channel_id, payload: dict) -> bool:
+        channel = dict(payload["channel"], id=channel_id)
+        channel.pop("status", None)
+        nested = {**payload, "channel": channel}
+        for path, value in (("", channel), (str(channel_id), channel), ("", nested), (str(channel_id), nested)):
+            status, body = await self._request("PUT", path, json=value)
+            if status < 400 and isinstance(body, dict) and body.get("success") is not False:
+                return True
+            if status not in {404, 405} and "record not found" not in str(body).lower():
+                break
+        return False
+
+    async def upsert(self, payload: dict) -> None:
+        channel = payload["channel"]
+        model_keys = set(validate_model_mapping(_parse_model_mapping(channel.get("model_mapping"))))
+        entries = await self.list()
+        existing = self._matching(entries, channel["name"], int(channel["type"]))
+        if existing is None:
+            status, body = await self._request("POST", "", json=payload)
+            ok = status < 400 and isinstance(body, dict) and body.get("success") is not False
+        else:
+            channel_id = existing["id"]
+            detail = await self._detail(channel_id)
+            ok = await self._update(channel_id, _merge_channel_payload(detail, payload))
+        if not ok:
+            raise RuntimeError("NewAPI rejected ComfyUI channel configuration")
+        for entry in entries:
+            channel_id = entry.get("id")
+            if channel_id is None or not str(entry.get("name", "")).startswith("DC-"):
+                continue
+            if _is_same_channel(entry, existing or channel):
+                continue
+            detail = await self._detail(channel_id)
+            modified = _channel_update_payload_without_models(detail, model_keys)
+            if modified is not None and not await self._update(channel_id, modified):
+                raise RuntimeError("NewAPI rejected removal of a stale ComfyUI model mapping")
+
+    async def delete(self, *, name: str, channel_type: int) -> bool:
+        channel = self._matching(await self.list(), name, channel_type)
+        if channel is None:
+            return False
+        status, body = await self._request("DELETE", str(int(channel["id"])))
+        if status >= 400:
+            raise RuntimeError(f"delete channel {name} failed: HTTP {status}")
+        require_newapi_success(body, f"delete channel {name}")
+        return True
 
 
 def build_provisioner_status() -> dict[str, Any]:

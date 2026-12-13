@@ -8,7 +8,9 @@ import logging
 import os
 import re
 import shutil
+import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,8 +23,11 @@ from novelvideo.utils.async_ops import call_blocking
 CANVAS_HISTORY_TS_FORMAT = "%Y%m%d_%H%M%S_%f"
 HISTORY_RETENTION_LIMIT = 100
 DELTA_LOG_LIMIT = 50
-IDEMPOTENCY_LIMIT = 50
 IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60
+_SAVE_RECEIPTS = "__save_receipts"
+_history_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="canvas-history")
+_history_pending: dict[tuple[Path, str], bool] = {}
+_history_lock = threading.Lock()
 # 「最近有别人写过这张画布」的提示窗口(秒)。取值与 EE 的租约 TTL 对齐:一个写者
 # 持有租约期间他的 `updated_at` 一定落在这个窗口里,所以窗口口径 ≈「他还持着」,
 # 而窗口过后提示自然消失,不需要任何一次额外查询(§3.9 O2 要求零额外往返)。
@@ -173,7 +178,7 @@ class CanvasEnsureResult:
     created: bool
 
 
-def load_canvas_json(path: Path) -> dict | None:
+def _load_canvas_document(path: Path) -> dict | None:
     if not path.exists():
         return None
     try:
@@ -181,6 +186,13 @@ def load_canvas_json(path: Path) -> dict | None:
     except json.JSONDecodeError as exc:
         raise CanvasCorruptError(f"corrupt canvas json: {exc}") from exc
     return payload if isinstance(payload, dict) else None
+
+
+def load_canvas_json(path: Path) -> dict | None:
+    payload = _load_canvas_document(path)
+    if payload is not None:
+        payload.pop(_SAVE_RECEIPTS, None)
+    return payload
 
 
 def read_canvas(project_dir: Path, canvas_id: str) -> dict | None:
@@ -453,46 +465,51 @@ def prune_idempotency_entries(entries: list, *, now: datetime) -> list[dict]:
         entry for entry in entries if isinstance(entry, dict) and _entry_is_fresh(entry, now=now)
     ]
     fresh.sort(key=lambda entry: str(entry.get("accepted_at") or ""), reverse=True)
-    return fresh[:IDEMPOTENCY_LIMIT]
+    return fresh
 
 
 def find_idempotency_entry(project_dir: Path, canvas_id: str, client_save_id: str) -> dict | None:
     now = datetime.now(timezone.utc)
-    payload = load_canvas_idempotency(project_dir, canvas_id)
-    for entry in prune_idempotency_entries(payload.get("entries") or [], now=now):
+    document = _load_canvas_document(canvas_path(project_dir, canvas_id))
+    for entry in _committed_receipts(project_dir, canvas_id, document, now=now):
         if entry.get("client_save_id") == client_save_id:
             return entry
     return None
 
 
-def append_idempotency_entry(
-    project_dir: Path,
-    canvas_id: str,
-    *,
-    client_save_id: str,
-    revision: int | None,
-    request_hash: str | None,
-    response_cache: dict,
-) -> None:
-    now = datetime.now(timezone.utc)
-    payload = load_canvas_idempotency(project_dir, canvas_id)
-    entries = [
-        entry
-        for entry in prune_idempotency_entries(payload.get("entries") or [], now=now)
-        if entry.get("client_save_id") != client_save_id
-    ]
-    entries.insert(
-        0,
-        {
-            "client_save_id": client_save_id,
-            "revision": revision,
-            "request_hash": request_hash,
-            "accepted_at": utc_iso(now),
-            "response_cache": response_cache,
-        },
-    )
-    payload = {"canvas_id": canvas_id, "entries": entries[:IDEMPOTENCY_LIMIT]}
-    atomic_write_json(canvas_idempotency_path(project_dir, canvas_id), payload)
+def _committed_receipts(
+    project_dir: Path, canvas_id: str, document: dict | None, *, now: datetime,
+) -> list[dict]:
+    if document is None:
+        return []
+    entries = document.get(_SAVE_RECEIPTS)
+    if not isinstance(entries, list):
+        # Migrate legacy sidecars on the next real write.
+        entries = load_canvas_idempotency(project_dir, canvas_id).get("entries", [])
+    return prune_idempotency_entries(entries, now=now)
+
+
+def _schedule_history_prune(project_dir: Path, canvas_id: str) -> None:
+    job = (project_dir, canvas_id)
+    with _history_lock:
+        if job in _history_pending:
+            _history_pending[job] = True
+            return
+        _history_pending[job] = False
+
+    def prune() -> None:
+        while True:
+            try:
+                prune_canvas_history(*job)
+            except OSError:
+                logger.warning("Could not prune canvas history for %s", canvas_id, exc_info=True)
+            with _history_lock:
+                if not _history_pending[job]:
+                    del _history_pending[job]
+                    return
+                _history_pending[job] = False
+
+    _history_executor.submit(prune)
 
 
 def canvas_history_pattern(canvas_id: str) -> re.Pattern[str]:
@@ -738,10 +755,14 @@ def save_canvas(
     with get_canvas_write_mutex().write_mutex(project_dir, canvas_id) as guard:
         path = canvas_path(project_dir, canvas_id)
         path.parent.mkdir(parents=True, exist_ok=True)
-        existing = load_canvas_json(path)
+        existing = _load_canvas_document(path)
+        now = datetime.now(timezone.utc)
+        receipts = _committed_receipts(project_dir, canvas_id, existing, now=now)
+        if existing is not None:
+            existing.pop(_SAVE_RECEIPTS, None)
         normalized_client_save_id = str(client_save_id or "").strip()
         if normalized_client_save_id:
-            entry = find_idempotency_entry(project_dir, canvas_id, normalized_client_save_id)
+            entry = next((item for item in receipts if item.get("client_save_id") == normalized_client_save_id), None)
             if entry is not None:
                 stored_request_hash = entry.get("request_hash")
                 if (
@@ -754,7 +775,7 @@ def save_canvas(
                     )
                 response_cache = entry.get("response_cache")
                 return CanvasSaveResult(
-                    payload=response_cache if isinstance(response_cache, dict) else {},
+                    payload=existing or {},
                     existing=existing,
                     backup_path=None,
                     idempotent=True,
@@ -772,6 +793,7 @@ def save_canvas(
         if enforce_revision:
             _check_revision(existing, base_revision)
         payload = build_payload(existing)
+        payload.pop(_SAVE_RECEIPTS, None)
         _check_story_group_limit(payload)
         # Strip reserved (`__`-prefixed) metadata keys before persisting.
         # Clients must not be able to shadow / forge system fields by
@@ -792,15 +814,6 @@ def save_canvas(
         size_warning = canvas_payload_size_warning(
             payload, serialized_bytes=len(serialized_payload.encode("utf-8"))
         )
-        backup_path = backup_canvas_snapshot(path, existing)
-        atomic_write_json(
-            path,
-            payload,
-            fence=guard.reassert,
-            serialized_data=serialized_payload,
-        )
-        _append_canvas_delta_entry(project_dir, canvas_id, existing=existing, payload=payload)
-        prune_canvas_history(project_dir, canvas_id)
         response_cache = {
             "saved": True,
             "revision": payload.get("revision"),
@@ -810,16 +823,20 @@ def save_canvas(
         if size_warning is not None:
             response_cache["warning"] = size_warning
         if normalized_client_save_id:
-            append_idempotency_entry(
-                project_dir,
-                canvas_id,
-                client_save_id=normalized_client_save_id,
-                revision=(
-                    payload.get("revision") if isinstance(payload.get("revision"), int) else None
-                ),
-                request_hash=request_hash,
-                response_cache=response_cache,
-            )
+            receipts.insert(0, {
+                "client_save_id": normalized_client_save_id,
+                "revision": payload.get("revision"),
+                "request_hash": request_hash,
+                "accepted_at": utc_iso(now),
+                "response_cache": response_cache,
+            })
+        backup_path = backup_canvas_snapshot(path, existing)
+        atomic_write_json(
+            path, {**payload, _SAVE_RECEIPTS: receipts}, fence=guard.reassert,
+        )
+        _append_canvas_delta_entry(project_dir, canvas_id, existing=existing, payload=payload)
+        if backup_path is not None:
+            _schedule_history_prune(project_dir, canvas_id)
         return CanvasSaveResult(
             payload=payload,
             existing=existing,
@@ -1097,15 +1114,19 @@ def restore_canvas_version(
 ) -> CanvasRestoreResult:
     with get_canvas_write_mutex().write_mutex(project_dir, canvas_id) as guard:
         path = canvas_path(project_dir, canvas_id)
-        existing = load_canvas_json(path)
+        existing = _load_canvas_document(path)
+        receipts = _committed_receipts(project_dir, canvas_id, existing, now=datetime.now(timezone.utc))
+        if existing is not None:
+            existing.pop(_SAVE_RECEIPTS, None)
         _check_revision(existing, base_revision)
         history_file = resolve_canvas_history_file(project_dir, canvas_id, history_id)
         history_payload = load_canvas_json(history_file) or {"nodes": [], "edges": []}
         payload = build_payload(existing, history_payload)
         _check_story_group_limit(payload)
         backup_path = backup_canvas_snapshot(path, existing)
-        atomic_write_json(path, payload, fence=guard.reassert)
-        prune_canvas_history(project_dir, canvas_id)
+        atomic_write_json(path, {**payload, _SAVE_RECEIPTS: receipts}, fence=guard.reassert)
+        if backup_path is not None:
+            _schedule_history_prune(project_dir, canvas_id)
         return CanvasRestoreResult(
             payload=payload,
             existing=existing,

@@ -116,7 +116,8 @@ class BeatBackgroundAnchorUpdate(BaseModel):
 
 
 class IngestStart(BaseModel):
-    filename: str
+    filename: str | None = None
+    upload_id: str | None = None
     rebuild: bool = False
     spine_template: Optional[Literal["drama", "narrated"]] = None
 
@@ -2147,7 +2148,7 @@ class FreezoneThumbnailPrewarmRequest(BaseModel):
 
 
 class CanvasPatchPayload(BaseModel):
-    base_revision: int
+    base_revision: int | None = None
     client_save_id: Optional[str] = None
     save_source: Literal[
         "autosave",
@@ -2295,6 +2296,9 @@ class CreateIdentityAssetRequest(BaseModel):
 
 
 class CharacterUpdate(BaseModel):
+    base_version: str | None = Field(
+        default=None, validation_alias=AliasChoices("base_version", "expected_version", "version"),
+    )
     name: Optional[str] = None
     face_prompt: Optional[str] = None
     description: Optional[str] = None

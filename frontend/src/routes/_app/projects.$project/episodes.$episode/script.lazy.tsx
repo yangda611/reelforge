@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
-import { createLazyFileRoute } from "@tanstack/react-router";
+import { createLazyFileRoute, useBlocker } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
@@ -53,6 +53,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { EpisodeSourceEditor } from "@/components/episode/episode-source-editor";
+import { normalizeEpisodeSource, useEpisodeSourceDraft } from "@/hooks/use-episode-source-draft";
+import {
+  AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { EpisodeHealthSummary } from "@/components/episode/health-bar";
 import { ScriptBeatPreview } from "@/components/episode/script-beat-preview";
 import { Button } from "@/components/ui/button";
@@ -83,8 +88,12 @@ function clampRewriteNumber(value: number, min: number, max: number) {
 }
 
 function ScriptTabContent() {
+  const scope = Route.useParams();
+  return <EpisodeScript key={JSON.stringify([scope.project, scope.episode])} {...scope} />;
+}
+
+function EpisodeScript({ project, episode }: { project: string; episode: string }) {
   const { t } = useTranslation();
-  const { project, episode } = Route.useParams();
   const epNum = parseInt(episode, 10);
   const queryClient = useQueryClient();
   const notifyScriptFeedback = (feedback: ScriptFeedback) => {
@@ -228,8 +237,6 @@ function ScriptTabContent() {
   const identityIds = episodeData?.identity_ids ?? [];
   const identityDefaultMap = episodeData?.identity_default_map ?? {};
   const rawContent = episodeData?.raw_content ?? "";
-  const sourceText = episodeData?.beat_source_text ?? "";
-  const sourceTextForEditor = sourceText || rawContent;
   const sceneMenu = episodeData?.scene_menu ?? [];
   const propMenu = episodeData?.prop_menu ?? [];
   const beats = beatsRes?.data ?? [];
@@ -241,43 +248,28 @@ function ScriptTabContent() {
   const [rewriteTargetBeats, setRewriteTargetBeats] = useState(18);
   const [rewriteBeatCharsMin, setRewriteBeatCharsMin] = useState(14);
   const [rewriteBeatCharsMax, setRewriteBeatCharsMax] = useState(20);
-  const initializedSourceRef = useRef("");
-
   const sourceScope = saveScopes.episodeSource(project, epNum);
   const identitiesScope = saveScopes.episodeIdentities(project, epNum);
-
-  useEffect(() => {
-    const initKey = `${project}:${epNum}`;
-    if (!episodeData || initializedSourceRef.current === initKey) return;
-    if (sourceText.trim() || !rawContent.trim()) return;
-
-    initializedSourceRef.current = initKey;
-    void trackSave(sourceScope, () =>
-      updateEpisode.mutateAsync({
+  const source = useEpisodeSourceDraft(episodeData && (episodeData.beat_source_text ?? ""), rawContent, async (next) => {
+    await trackSave(sourceScope, async () => {
+      const receipt = await updateEpisode.mutateAsync({
         episodeNum: epNum,
-        data: { beat_source_text: rawContent },
-      }),
-    )
-      .then(() =>
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.episodeDetail(project, epNum),
-        }),
-      )
-      .catch(() => {
-        initializedSourceRef.current = "";
-        toast.error(t("common.error"));
+        data: { beat_source_text: next },
       });
-  }, [
-    episodeData,
-    epNum,
-    project,
-    queryClient,
-    rawContent,
-    sourceScope,
-    sourceText,
-    t,
-    updateEpisode,
-  ]);
+      if (receipt?.ok !== true || receipt.data?.number !== epNum ||
+          normalizeEpisodeSource(receipt.data.beat_source_text ?? "").trim() !== next) {
+        throw new Error(t("common.saveStatus.error"));
+      }
+    });
+  });
+  const leave = useBlocker({
+    withResolver: true,
+    shouldBlockFn: ({ current, next }) => current.pathname !== next.pathname && source.hasPendingChanges(),
+    enableBeforeUnload: source.hasPendingChanges,
+  });
+  const [savingToLeave, setSavingToLeave] = useState(false);
+  const generationGate = useRef(false);
+  const [preparingGeneration, setPreparingGeneration] = useState(false);
 
   const invalidateIdentityData = () => {
     queryClient.invalidateQueries({ queryKey: queryKeys.episodes(project) });
@@ -389,45 +381,33 @@ function ScriptTabContent() {
     });
   };
 
-  const handleSourceSave = async (next: string) => {
-    const savePromise = trackSave(sourceScope, () =>
-      updateEpisode.mutateAsync({
-        episodeNum: epNum,
-        data: { beat_source_text: next },
-      }),
-    );
+  const saveSourceAndLeave = async () => {
+    if (leave.status !== "blocked" || savingToLeave) return;
+    setSavingToLeave(true);
     try {
-      await toast
-        .promise(savePromise, {
-          loading: t("common.saveStatus.saving"),
-          success: t("common.saveStatus.saved"),
-          error: t("common.saveStatus.error"),
-        })
-        .unwrap();
+      await source.save();
+      leave.proceed();
     } catch {
-      // toast.promise already renders the failure state.
+      toast.error(t("common.saveStatus.error"));
+    } finally {
+      setSavingToLeave(false);
     }
   };
 
-  const ensureBeatSourceText = async () => {
-    if (sourceText.trim()) return sourceText;
-
-    const fallback = rawContent.trim();
-    if (!fallback) {
-      toast.error(t("episode.script.noRawText"));
-      return "";
+  const withSavedSource = async (run: () => Promise<void>) => {
+    if (generationGate.current) return;
+    generationGate.current = true;
+    setPreparingGeneration(true);
+    try {
+      const readySource = await source.save(true);
+      if (readySource) await run();
+      else toast.error(t("episode.script.noRawText"));
+    } catch (error) {
+      toast.error(backendErrorToastMessage(error, t));
+    } finally {
+      generationGate.current = false;
+      setPreparingGeneration(false);
     }
-
-    await trackSave(sourceScope, () =>
-      updateEpisode.mutateAsync({
-        episodeNum: epNum,
-        data: { beat_source_text: rawContent },
-      }),
-    );
-    await queryClient.invalidateQueries({
-      queryKey: queryKeys.episodeDetail(project, epNum),
-    });
-    return rawContent;
   };
 
   const handleGenerateRewrite = async () => {
@@ -436,7 +416,7 @@ function ScriptTabContent() {
       return;
     }
 
-    try {
+    await withSavedSource(async () => {
       const rewriteRes = await generateRewrite.mutateAsync({
         target_beats: rewriteTargetBeats,
         beat_chars_min: rewriteBeatCharsMin,
@@ -450,17 +430,11 @@ function ScriptTabContent() {
         queryKey: queryKeys.episodeDetail(project, epNum),
       });
       toast.success(t("episode.script.rewriteComplete"));
-    } catch (error) {
-      toast.error(backendErrorToastMessage(error, t));
-    }
+    });
   };
 
-  const handleGenerateScript = async () => {
-    try {
-      const readySource = await ensureBeatSourceText();
-      if (!readySource.trim()) {
-        return;
-      }
+  const handleGenerateScript = () =>
+    withSavedSource(async () => {
       if (identityIds.length === 0) {
         // 身份未规划是前置拦截：只弹 4 秒 toast 用户根本注意不到（R5 实测死点击）。
         // 除了 toast，再直接打开身份选择器：弹窗常驻，可当场选身份或 AI 规划。
@@ -476,11 +450,8 @@ function ScriptTabContent() {
         toast.error(backendErrorToastMessage(res.error, t));
         return;
       }
-      scriptTask.start({ scope: res.scope });
-    } catch (err) {
-      toast.error(backendErrorToastMessage(err, t));
-    }
-  };
+      scriptTask.start({ scope: res.scope, taskId: res.task_id });
+    });
 
   const handleUpdateSegmentSubshots = async (
     beatNumber: number,
@@ -602,7 +573,7 @@ function ScriptTabContent() {
   );
   const scriptProgressLabel =
     scriptTask.stream.currentTask || t("common.preparing");
-  const generateButtonBusy = generateScript.isPending || generateRewrite.isPending;
+  const generateButtonBusy = preparingGeneration || generateScript.isPending || generateRewrite.isPending;
   const handleGenerateButtonClick = () => {
     if (scriptTask.started) {
       void scriptTask.stop();
@@ -613,6 +584,28 @@ function ScriptTabContent() {
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-background">
+      <AlertDialog open={leave.status === "blocked"}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("episode.script.leaveDraftTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>{t("episode.script.leaveDraftPrompt")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={savingToLeave} onClick={() => leave.reset?.()}>
+              {t("common.cancel")}
+            </AlertDialogCancel>
+            <Button variant="outline" disabled={source.saving || savingToLeave} onClick={() => {
+              source.discard();
+              leave.proceed?.();
+            }}>
+              {t("episode.script.discardAndLeave")}
+            </Button>
+            <Button disabled={savingToLeave} onClick={() => void saveSourceAndLeave()}>
+              {t("episode.script.saveAndLeave")}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-border/30 px-5 py-3 text-xs">
         <EpisodeHealthSummary
           project={project}
@@ -719,7 +712,7 @@ function ScriptTabContent() {
                 variant="outline"
                 size="sm"
                 onClick={handleGenerateRewrite}
-                disabled={generating || generateRewrite.isPending}
+                disabled={generating || generateButtonBusy}
                 className="h-7 gap-1.5 rounded-[7px] border-primary/35 bg-primary/[0.08] px-2.5 text-xs font-normal text-primary shadow-none hover:border-primary/55 hover:bg-primary/[0.14] hover:text-primary [&_svg]:size-3.5"
               >
                 {generateRewrite.isPending ? (
@@ -963,9 +956,10 @@ function ScriptTabContent() {
 
             <EpisodeSourceEditor
               rawContent={rawContent}
-              sourceText={sourceTextForEditor}
-              saving={updateEpisode.isPending}
-              onSave={handleSourceSave}
+              draft={source.value}
+              disabled={!episodeData || preparingGeneration}
+              onChange={source.edit}
+              onBlur={() => void source.save().catch(() => toast.error(t("common.saveStatus.error")))}
               labels={{
                 rawLabel: t("episode.script.rawLabel"),
                 rawActionLabel: t("episode.script.rawActionLabel"),

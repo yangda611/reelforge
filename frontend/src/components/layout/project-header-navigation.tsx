@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ArrowLeft, Check, ChevronDown, Clapperboard, Sparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { QueryLoadError } from "@/components/query-load-error";
 
 import {
   DropdownMenu,
@@ -127,7 +128,7 @@ function ProjectAvatar({ name }: { name: string }) {
 export function ProjectSwitcher({ current }: { current: string }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const { data: summaries } = useAllProjectSummaries();
+  const { data: summaries, error, isFetching, refetch } = useAllProjectSummaries();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const targetSection = projectSectionFromPath(pathname) ?? "freezone";
   const productSurfaces = useProductSurfaces();
@@ -213,6 +214,11 @@ export function ProjectSwitcher({ current }: { current: string }) {
           <DropdownMenuLabel className="px-2 py-1.5 text-xs font-medium text-muted-foreground">
             {t("nav.switchProject")}
           </DropdownMenuLabel>
+          {error && <QueryLoadError cached={summaries !== undefined} fetching={isFetching} retry={refetch} className="px-2 py-1.5" />}
+          {!summaries && !error && <DropdownMenuLabel>{t("common.loading")}</DropdownMenuLabel>}
+          {summaries && projects.length === 0 && (
+            <DropdownMenuLabel>{t("project.noSwitchableProjects")}</DropdownMenuLabel>
+          )}
           {projects.map((project) => (
             <DropdownMenuItem
               key={project.id}

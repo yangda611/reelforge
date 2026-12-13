@@ -82,9 +82,9 @@ import { collectCandidateBindingsForNode } from '@/features/freezone/context/mai
 import { uploadFreezoneImage } from '@/api/ops';
 import { getBeatDirectorStageManifest } from '@/api/viewerManifests';
 import {
-  ThreeDDirectorDialog,
+  LazyThreeDDirectorDialog as ThreeDDirectorDialog,
   type ThreeDDirectorCaptureMeta,
-} from '@/features/viewer-kit/three-d/ThreeDDirectorDialog';
+} from '@/features/viewer-kit/three-d/LazyThreeDDirectorDialog';
 import type { ThreeDSceneSnapshot } from '@/features/viewer-kit/three-d/engine/viewerApp';
 import type {
   DirectorControlFrameBundle,

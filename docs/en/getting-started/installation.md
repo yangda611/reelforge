@@ -42,7 +42,7 @@ docker compose up -d --build    # builds api and web from this checkout
 
 Source Docker is not hot-reloading. After changes, rebuild with `docker compose up -d --build`.
 
-After it's up, open **`http://localhost:8080`** in your browser (the app UI); the REST API is at `http://localhost:8780`. Go to Settings → Model Configuration → Official Channel, enter your own relay's Base URL and API key, save, and you're ready. For the full walkthrough see [Quickstart](quickstart.md); for start/stop/backup see the [Self-Hosting Handbook](../guides/self-hosting.md).
+Open **`http://127.0.0.1:8080`** in your browser. The REST API is at `http://127.0.0.1:8780`. Both host ports default to loopback in source and release Compose. Go to Settings → Model Configuration → Official Channel, enter your relay's Base URL and API key, and save. See [Quickstart](quickstart.md) and the [Self-Hosting Handbook](../guides/self-hosting.md#host-binding-and-remote-access).
 
 > Windows users should clone and run inside the **WSL2 terminal** (keep it on the Linux filesystem, not under `/mnt/c/...`) to avoid volume-mount performance and line-ending issues.
 
@@ -78,11 +78,15 @@ cp .env.example .env && $EDITOR .env     # change PROMPT_EXPORT_PASSWORD; config
 scripts/start-ce.sh
 ```
 
-Open `http://localhost:5173` for the Vite development UI; the API is at
-`http://localhost:8780`. The launcher installs dependencies and starts both services;
+Open `http://127.0.0.1:5173` for the Vite development UI; the API is at
+`http://127.0.0.1:8780`. The launcher installs dependencies and starts both services;
 Ctrl+C stops them. An existing `DRAMACLAW_CHAT_BACKEND=codex` is an explicit
 override; change it to `hermes` to migrate. The launcher never installs or
 starts both runtimes.
+
+Configure API and Vite bind addresses/ports via CLI flags (`--api-host`, `--api-port`, `--fe-host`, `--fe-port`), process environment variables, or the root `.env` file with strict precedence: **CLI flags > process environment > `.env` > defaults** (`.env` is parsed line-by-line without executing shell commands). The launcher tracks the `frontend/pnpm-lock.yaml` hash to trigger frozen reinstalls when dependencies change, fails early on occupied ports, and derives both the readiness probe and Vite proxy target from the same resolved API URL. With the default API URL, Vite can also read `frontend/.env` as usual.
+
+The launcher accepts `localhost` and bare IPv4 or IPv6 addresses. It warns when either service binds to a non-loopback address. **CE local-owner has no remote authentication.** Configure authentication, TLS, and network access controls at a trusted boundary before exposing either service.
 
 To launch the API separately with the default native runtime:
 

@@ -41,7 +41,7 @@ docker compose up -d --build    # 从本仓库源码构建 api 与 web
 
 源码 Docker 不是热更新。修改代码后用 `docker compose up -d --build` 重新构建。
 
-起好后浏览器打开 **`http://localhost:8080`**(应用界面);REST API 在 `http://localhost:8780`。进入设置 → 模型配置 → 官方渠道,填写自备中继的 Base URL 和 API key,保存即用。完整步骤见 [快速开始](quickstart.md),起停/备份见 [自托管手册](../guides/self-hosting.md)。
+浏览器打开 **`http://127.0.0.1:8080`** 进入应用界面，REST API 地址为 `http://127.0.0.1:8780`。源码和发布版 Compose 默认都将两个宿主端口绑定到回环地址。进入设置 → 模型配置 → 官方渠道，填写自备中继的 Base URL 和 API key 并保存。参见[快速开始](quickstart.md)和[自托管手册](../guides/self-hosting.md#宿主绑定与远程访问)。
 
 > Windows 用户在 **WSL2 终端**里 clone 与运行(放到 Linux 文件系统下,别放 `/mnt/c/...`),避免卷挂载性能与换行问题。
 
@@ -76,10 +76,14 @@ cp .env.example .env && $EDITOR .env     # 修改 PROMPT_EXPORT_PASSWORD；模�
 scripts/start-ce.sh
 ```
 
-浏览器打开 `http://localhost:5173`，这是支持热更新的 Vite 开发界面；
-API 为 `http://localhost:8780`。脚本安装依赖后同时启动前后端，Ctrl+C 停止二者。
+浏览器打开 `http://127.0.0.1:5173`，这是支持热更新的 Vite 开发界面。
+API 地址为 `http://127.0.0.1:8780`。脚本安装依赖后同时启动前后端，Ctrl+C 停止二者。
 已有 `.env` 中的 `DRAMACLAW_CHAT_BACKEND=codex` 仍是显式覆盖；切换时改成 `hermes`。
 启动器不会同时安装或运行两套后端。
+
+可通过 CLI 参数（`--api-host`、`--api-port`、`--fe-host`、`--fe-port`）、shell 环境变量或根目录 `.env` 设置 API 与 Vite 监听地址和端口，优先级严格为 **CLI 参数 > 进程环境变量 > `.env` > 默认值**（`.env` 采用安全逐行键值解析，不执行 shell 命令）。脚本会按 `frontend/pnpm-lock.yaml` 哈希指纹自动触发冻结安装，并在启动前检测端口占用；使用自定义 API 地址时，Vite 代理与健康探活统一从同一解析结果派生。使用默认 API 地址时，Vite 仍可读取 `frontend/.env`。
+
+脚本接受 `localhost` 和不带方括号的 IPv4 或 IPv6 地址，绑定非回环地址时会警告。**CE local-owner 没有远程鉴权。** 对外开放任一服务前，必须在可信边界部署认证、TLS 和网络访问控制。
 
 如果需要分开启动 API 和前端，可先准备 Hermes 再启动 API：
 

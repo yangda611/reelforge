@@ -13,7 +13,7 @@ describe('ad gestures and graph', () => {
     const select = vi.fn();
     const events: string[] = [];
     const listener = (event: Event) => events.push((event as CustomEvent).detail.type);
-    window.addEventListener('dramaclaw:story', listener);
+    window.addEventListener('reelforge:story', listener);
     const props = { interaction: { trigger: 'hold' as const }, onSelect: select, eventContext: {} };
     const { getByRole, rerender } = render(<StoryGestureButton {...props}>启动</StoryGestureButton>);
     const button = getByRole('button');
@@ -39,7 +39,7 @@ describe('ad gestures and graph', () => {
       expect(events).toEqual(['hold_start', 'hold_cancel']);
       expect(button.querySelector('[data-hold-arc]')?.getAttribute('opacity')).toBe('0');
     } finally {
-      window.removeEventListener('dramaclaw:story', listener);
+      window.removeEventListener('reelforge:story', listener);
     }
   });
 

@@ -9,6 +9,12 @@ export const RuntimeConfigResponse = z.object({
     edition: z.enum(["ce", "ee"]),
     auth_required: z.boolean(),
     instance_id: z.string().optional(),
+    api_contracts: z.object({
+      chat_cancel: z.number().optional().catch(undefined),
+      tasks: z.number().optional().catch(undefined),
+      episode_compose: z.number().optional().catch(undefined),
+      batch_video: z.number().optional().catch(undefined),
+    }).optional().catch(undefined),
     mcp_direct_canvas_apply: z.boolean().optional(),
     openfilm_studio_enabled: z.boolean().optional(),
     browser_model_asset_base: z.string().nullable().optional(),
@@ -24,11 +30,18 @@ const AuthUiConfigResponse = z.object({
   }),
 });
 
+export type ApiContractName =
+  | "chat_cancel"
+  | "tasks"
+  | "episode_compose"
+  | "batch_video";
+
 export interface RuntimeConfig {
   edition: "ce" | "ee";
   authRequired: boolean;
   phoneOtpEntryVisible: boolean;
   instanceId?: string;
+  apiContracts?: Partial<Record<ApiContractName, number>>;
   mcpDirectCanvasApply: boolean;
   openFilmStudioEnabled: boolean;
   /** 浏览器端推理模型与 wasm 的来源；全为 null 表示走 transformers.js 默认源。 */
@@ -100,6 +113,7 @@ export async function loadRuntimeConfig(): Promise<void> {
       authRequired: parsed.data.auth_required,
       phoneOtpEntryVisible,
       instanceId: parsed.data.instance_id,
+      apiContracts: parsed.data.api_contracts,
       mcpDirectCanvasApply: parsed.data.mcp_direct_canvas_apply ?? false,
       openFilmStudioEnabled: parsed.data.openfilm_studio_enabled ?? false,
       browserModelSource: {
@@ -117,6 +131,10 @@ export async function loadRuntimeConfig(): Promise<void> {
 
 export function isCeRuntime(): boolean {
   return runtimeConfig.edition === "ce";
+}
+
+export function supportsApiContractV2(contract: ApiContractName): boolean {
+  return runtimeConfig.apiContracts?.[contract] === 2;
 }
 
 export function authRequired(): boolean {

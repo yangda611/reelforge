@@ -104,6 +104,7 @@ async def test_script_writer_reads_effective_scoped_config_and_closes_store(monk
         "genre": "thriller",
         "story_setting": "night city",
         "spine_template": "narrated",
+        "output_dir": str(tmp_path),
     }
     saved_config = json.loads((ctx.state_dir / "project_config.json").read_text(encoding="utf-8"))
     assert saved_config["project_uuid"]

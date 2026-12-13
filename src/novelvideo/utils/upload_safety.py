@@ -15,8 +15,24 @@ MAX_STRUCTURED_NOVEL_BYTES = 8 * 1024 * 1024
 MAX_PROJECT_UPLOAD_BYTES = 200 * 1024 * 1024
 
 
+def upload_limit_detail(
+    field: str, limit_bytes: int, observed_bytes: int | None, *, error: str | None = None,
+) -> dict:
+    return {
+        "code": "upload_too_large",
+        "error": error or f"Upload {field} exceeds the {limit_bytes}-byte limit",
+        "field": field,
+        "limit_bytes": limit_bytes,
+        "observed_bytes": observed_bytes,
+    }
+
+
 class UploadTooLargeError(ValueError):
     """Raised when an upload exceeds its raw file-size limit."""
+
+    def __init__(self, message: str, *, observed_bytes: int | None = None):
+        super().__init__(message)
+        self.observed_bytes = observed_bytes
 
 
 def create_staged_upload_file(
@@ -104,5 +120,7 @@ def stream_to_file_with_limit(
             except OSError:
                 pass
     if too_large:
-        raise UploadTooLargeError(f"上传超过 {max_bytes // (1024 * 1024)}MB 上限")
+        raise UploadTooLargeError(
+            f"上传超过 {max_bytes // (1024 * 1024)}MB 上限", observed_bytes=written,
+        )
     return written

@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
+import re
+import tempfile
 import threading
 import time
 from collections import Counter
@@ -13,6 +16,8 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
+from anyio import to_thread
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from novelvideo.api import OPENAPI_TAGS, api_router, register_verification_routes
 from novelvideo.api.auth import get_api_user
@@ -38,7 +43,109 @@ from novelvideo.task_backend.limits import (
     ProjectUserTaskLimitExceeded,
     UserTaskLimitExceeded,
 )
-from novelvideo.utils.upload_safety import MAX_PROJECT_UPLOAD_BYTES
+from novelvideo.security.sandbox_wrap import evaluate_hermes_sandbox_status
+from novelvideo.utils.error_redaction import (
+    redact_query_string,
+    redact_sensitive_text,
+)
+from novelvideo.utils.upload_safety import MAX_PROJECT_UPLOAD_BYTES, upload_limit_detail
+
+_HTML_LOCAL_ASSET_REF_RE = re.compile(
+    r"""(?i)\b(?:src|href)\s*=\s*["'](?:\./|/)?(assets/[^"'?#\s]+)["']"""
+)
+
+
+def _ensure_within_dist(dist_root: Path, rel_path: str) -> Path:
+    clean_rel = str(rel_path or "").strip().lstrip("/")
+    if not clean_rel:
+        raise RuntimeError(f"Invalid DRAMACLAW_FRONTEND_DIST ({dist_root}): empty asset path")
+    candidate = (dist_root / clean_rel).resolve()
+    try:
+        candidate.relative_to(dist_root)
+    except ValueError as exc:
+        raise RuntimeError(
+            f"Invalid DRAMACLAW_FRONTEND_DIST ({dist_root}): asset escapes dist ({clean_rel})"
+        ) from exc
+    if not candidate.is_file():
+        raise RuntimeError(
+            f"Invalid DRAMACLAW_FRONTEND_DIST ({dist_root}): missing referenced asset {clean_rel}"
+        )
+    return candidate
+
+
+def _validate_frontend_dist(dist_path: Path) -> Path:
+    """Validate portable frontend dist directory integrity before mounting SPA."""
+    if not dist_path.is_dir():
+        raise RuntimeError(
+            f"Invalid DRAMACLAW_FRONTEND_DIST ({dist_path}): directory does not exist"
+        )
+    dist_root = dist_path.resolve()
+    index_html = dist_root / "index.html"
+    if not index_html.is_file() or index_html.stat().st_size == 0:
+        raise RuntimeError(
+            f"Invalid DRAMACLAW_FRONTEND_DIST ({dist_path}): missing or empty index.html"
+        )
+    try:
+        index_text = index_html.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise RuntimeError(
+            f"Invalid DRAMACLAW_FRONTEND_DIST ({dist_path}): unreadable index.html"
+        ) from exc
+    if not index_text.strip():
+        raise RuntimeError(
+            f"Invalid DRAMACLAW_FRONTEND_DIST ({dist_path}): empty index.html"
+        )
+
+    assets_dir = dist_root / "assets"
+    if not assets_dir.is_dir() or not any(p.is_file() for p in assets_dir.rglob("*")):
+        raise RuntimeError(
+            f"Invalid DRAMACLAW_FRONTEND_DIST ({dist_path}): missing or empty assets directory"
+        )
+
+    for match in _HTML_LOCAL_ASSET_REF_RE.finditer(index_text):
+        _ensure_within_dist(dist_root, match.group(1))
+
+    for manifest_rel in (".vite/manifest.json", "manifest.json", "asset-manifest.json"):
+        manifest_path = dist_root / manifest_rel
+        if not manifest_path.exists():
+            continue
+        if not manifest_path.is_file():
+            raise RuntimeError(
+                f"Invalid DRAMACLAW_FRONTEND_DIST ({dist_path}): {manifest_rel} is not a file"
+            )
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError) as exc:
+            raise RuntimeError(
+                f"Invalid DRAMACLAW_FRONTEND_DIST ({dist_path}): corrupt {manifest_rel}"
+            ) from exc
+        if not isinstance(manifest, dict) or not manifest:
+            raise RuntimeError(
+                f"Invalid DRAMACLAW_FRONTEND_DIST ({dist_path}): invalid {manifest_rel} structure"
+            )
+        files_map = manifest.get("files") if isinstance(manifest.get("files"), dict) else None
+        if files_map is not None:
+            for target in files_map.values():
+                if isinstance(target, str) and target.strip():
+                    _ensure_within_dist(dist_root, target)
+            continue
+        for entry in manifest.values():
+            if isinstance(entry, str) and entry.strip():
+                _ensure_within_dist(dist_root, entry)
+                continue
+            if not isinstance(entry, dict):
+                continue
+            file_rel = entry.get("file")
+            if isinstance(file_rel, str) and file_rel.strip():
+                _ensure_within_dist(dist_root, file_rel)
+            for list_key in ("css", "assets"):
+                items = entry.get(list_key)
+                if isinstance(items, list):
+                    for item in items:
+                        if isinstance(item, str) and item.strip():
+                            _ensure_within_dist(dist_root, item)
+
+    return dist_root
 
 logger = logging.getLogger("novelvideo.api.app")
 
@@ -89,26 +196,129 @@ async def _resume_episode_autopilot_best_effort(application: FastAPI) -> None:
         application.state.episode_autopilot_startup_error = ""
 
 
-def _request_body_limit(request: Request) -> int:
-    content_type = request.headers.get("content-type", "").lower()
-    if (
-        request.url.path.startswith("/api/v1/projects/")
-        and (
-            request.url.path.endswith("/upload")
-            or request.url.path.endswith("/reference-file-upload")
-        )
-        and "multipart/form-data" in content_type
-    ):
-        return MAX_UPLOAD_REQUEST_BODY_BYTES
-    return MAX_REQUEST_BODY_BYTES
-
-
 def _is_freezone_audio_voice_upload(request: Request) -> bool:
     return (
         request.method.upper() == "POST"
         and request.url.path.startswith("/api/v1/projects/")
         and request.url.path.endswith("/freezone/audio/voices")
     )
+
+
+def _request_body_limit(request: Request) -> int:
+    if _is_freezone_audio_voice_upload(request):
+        return MAX_REQUEST_BODY_BYTES
+    content_type = request.headers.get("content-type", "").lower()
+    if (
+        request.url.path.startswith("/api/v1/projects/")
+        and content_type.split(";", 1)[0].strip() == "multipart/form-data"
+    ):
+        return MAX_UPLOAD_REQUEST_BODY_BYTES
+    return MAX_REQUEST_BODY_BYTES
+
+
+def _body_too_large(
+    request: Request,
+    limit: int,
+    observed: int | None,
+    *,
+    declared: int | None = None,
+) -> JSONResponse:
+    if _is_freezone_audio_voice_upload(request):
+        return JSONResponse(
+            status_code=200,
+            content={
+                "ok": False,
+                "error": "参考音频超过 5MB 上限，请压缩或裁剪后重新上传",
+                "data": {
+                    "code": "freezone_audio_voice_too_large",
+                    "field": "file",
+                    "limit": limit,
+                    "got": observed if observed is not None else declared,
+                },
+            },
+        )
+    detail = upload_limit_detail("body", limit, observed)
+    if (
+        request.method in {"POST", "PUT", "PATCH"}
+        and "/freezone/canvas" in request.url.path
+        and request.headers.get("content-type", "").lower().startswith("application/json")
+    ):
+        detail.update(code="canvas_payload_too_large", limit=limit, got=observed)
+    return JSONResponse({"detail": detail}, status_code=413)
+
+
+class RequestBodyLimitMiddleware:
+    """Read the bounded body before any route can publish an upload or other mutation."""
+
+    chunk_size = 1024 * 1024
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not scope["path"].startswith("/api/"):
+            await self.app(scope, receive, send)
+            return
+        request = Request(scope)
+        limit = _request_body_limit(request)
+        try:
+            declared = int(request.headers.get("content-length", ""))
+        except ValueError:
+            declared = 0
+        if declared > limit:
+            await _body_too_large(request, limit, None, declared=declared)(
+                scope, receive, send
+            )
+            return
+
+        first = await receive()
+        if first["type"] == "http.disconnect":
+            return
+        size = len(first.get("body", b""))
+        if size > limit:
+            await _body_too_large(request, limit, size)(scope, receive, send)
+            return
+        if not first.get("more_body", False):
+            async def replay_first():
+                nonlocal first
+                if first is not None:
+                    message, first = first, None
+                    return message
+                return await receive()
+
+            await self.app(scope, replay_first, send)
+            return
+
+        # Preflight fragmented bodies without accumulating them in memory. A
+        # disconnected request never reaches the multipart parser or handler.
+        with tempfile.SpooledTemporaryFile(max_size=self.chunk_size) as body:
+            await to_thread.run_sync(body.write, first.get("body", b""))
+            while True:
+                message = await receive()
+                if message["type"] == "http.disconnect":
+                    return
+                chunk = message.get("body", b"")
+                size += len(chunk)
+                if size > limit:
+                    await _body_too_large(request, limit, size)(scope, receive, send)
+                    return
+                await to_thread.run_sync(body.write, chunk)
+                if not message.get("more_body", False):
+                    break
+            await to_thread.run_sync(body.seek, 0)
+
+            async def replay():
+                nonlocal size
+                if size < 0:
+                    return await receive()
+                chunk = await to_thread.run_sync(body.read, self.chunk_size)
+                size -= len(chunk)
+                more = size > 0
+                if not more:
+                    size = -1
+                return {"type": "http.request", "body": chunk, "more_body": more}
+
+            await self.app(scope, replay, send)
 
 
 def _resource_request_key(path: str) -> str | None:
@@ -361,48 +571,27 @@ def create_app() -> FastAPI:
             status_code=502,
             content={
                 "ok": False,
-                "error": str(exc),
+                "error": redact_sensitive_text(exc),
                 "code": "gateway_model_error",
                 "model": exc.model,
                 "gatewayStatus": exc.gateway_status,
-                "gatewayMessage": exc.gateway_message,
+                "gatewayMessage": redact_sensitive_text(exc.gateway_message),
             },
         )
 
+    application.state.draining = False
+
     @application.middleware("http")
-    async def _limit_body_size(request: Request, call_next):
-        cl = request.headers.get("content-length")
-        if cl:
-            try:
-                limit = _request_body_limit(request)
-                if int(cl) > limit:
-                    if _is_freezone_audio_voice_upload(request):
-                        return JSONResponse(
-                            status_code=200,
-                            content={
-                                "ok": False,
-                                "error": "参考音频超过 5MB 上限，请压缩或裁剪后重新上传",
-                                "data": {
-                                    "code": "freezone_audio_voice_too_large",
-                                    "field": "file",
-                                    "limit": limit,
-                                    "got": int(cl),
-                                },
-                            },
-                        )
-                    return JSONResponse(
-                        status_code=413,
-                        content={
-                            "detail": {
-                                "code": "canvas_payload_too_large",
-                                "field": "body",
-                                "limit": limit,
-                                "got": int(cl),
-                            }
-                        },
-                    )
-            except ValueError:
-                pass
+    async def _reject_during_drain(request: Request, call_next):
+        if getattr(application.state, "draining", False) and request.url.path.startswith("/api/"):
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "ok": False,
+                    "error": "Service is shutting down",
+                    "detail": {"code": "service_draining"},
+                },
+            )
         return await call_next(request)
 
     @application.middleware("http")
@@ -416,7 +605,7 @@ def create_app() -> FastAPI:
         duration_ms = (time.perf_counter() - started_at) * 1000
         total_count, same_resource_count = _record_resource_request(resource_key)
 
-        query = request.url.query
+        query = redact_query_string(request.url.query)
         range_header = request.headers.get("range", "")
         content_length = response.headers.get("content-length", "")
         content_type = response.headers.get("content-type", "")
@@ -440,8 +629,24 @@ def create_app() -> FastAPI:
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
+    @application.get("/readyz")
+    async def readyz():
+        sandbox_status = evaluate_hermes_sandbox_status()
+        if getattr(application.state, "draining", False):
+            return JSONResponse(
+                status_code=503,
+                content={"status": "draining", "hermes_sandbox": sandbox_status},
+            )
+        if not sandbox_status["ready"]:
+            return JSONResponse(
+                status_code=503,
+                content={"status": "not_ready", "hermes_sandbox": sandbox_status},
+            )
+        return {"status": "ok", "hermes_sandbox": sandbox_status}
+
     @application.on_event("startup")
     async def startup() -> None:
+        application.state.draining = False
         try:
             from novelvideo.ports.registry import ensure_bootstrap, get_port
 
@@ -465,6 +670,13 @@ def create_app() -> FastAPI:
             from novelvideo.shared.runtime_env import is_ce_effective
 
             if is_ce_effective():
+                from novelvideo.ports import get_task_backend
+
+                task_backend = get_task_backend()
+                if callable(getattr(task_backend, "recover_pending", None)):
+                    application.state.inline_delivery_recovery = asyncio.create_task(
+                        task_backend.recover_pending(), name="inline-task-delivery-recovery",
+                    )
                 application.state.official_media_catalog_updater = (
                     asyncio.create_task(
                         run_official_media_catalog_updater(),
@@ -489,6 +701,8 @@ def create_app() -> FastAPI:
     async def shutdown() -> None:
         from novelvideo.ports.registry import PortNotRegistered, get_port
 
+        application.state.draining = True
+
         observer = getattr(application.state, "workflow_event_loop_observer", None)
         if observer is not None:
             observer.cancel()
@@ -505,6 +719,12 @@ def create_app() -> FastAPI:
             with suppress(asyncio.CancelledError):
                 await updater
 
+        recovery = getattr(application.state, "inline_delivery_recovery", None)
+        if recovery is not None:
+            recovery.cancel()
+            with suppress(asyncio.CancelledError):
+                await recovery
+
         from novelvideo.chat.director_auto import coordinator as director_auto_coordinator
 
         await director_auto_coordinator.shutdown()
@@ -518,11 +738,28 @@ def create_app() -> FastAPI:
         try:
             lifecycle = get_port("lifecycle")
         except PortNotRegistered:
-            return
-        await lifecycle.on_shutdown()
+            lifecycle = None
+        if lifecycle is not None:
+            await lifecycle.on_shutdown()
+
+        # Idempotent safety net when a non-local lifecycle port is registered.
+        try:
+            from novelvideo.chat.hermes_pool import pool as hermes_pool
+
+            await hermes_pool.close_all()
+        except Exception:
+            logger.warning("Hermes pool shutdown failed", exc_info=True)
+
+        try:
+            from novelvideo.freezone.studio import shutdown_owned_studio
+
+            await shutdown_owned_studio()
+        except Exception:
+            logger.warning("Owned OpenFilm Studio shutdown failed", exc_info=True)
 
     application.include_router(api_router)
 
+    @application.head("/static/projects/{project}/{file_path:path}", include_in_schema=False)
     @application.get(
         "/static/projects/{project}/{file_path:path}", include_in_schema=False
     )
@@ -549,7 +786,8 @@ def create_app() -> FastAPI:
     # 指向前端构建产物目录才挂载;Docker/EE 路径不设该变量,行为不变。
     # 挂在所有路由之后,/api、/healthz、/static 仍然优先命中。
     frontend_dist = os.environ.get("DRAMACLAW_FRONTEND_DIST", "").strip()
-    if frontend_dist and Path(frontend_dist).is_dir():
+    if frontend_dist:
+        validated_dist = _validate_frontend_dist(Path(frontend_dist))
         from fastapi.staticfiles import StaticFiles
         from starlette.exceptions import HTTPException as _StarletteHTTPException
 
@@ -598,9 +836,10 @@ def create_app() -> FastAPI:
                 return self._with_cache_control(response, path)
 
         application.mount(
-            "/", _SpaStaticFiles(directory=frontend_dist, html=True), name="spa"
+            "/", _SpaStaticFiles(directory=str(validated_dist), html=True), name="spa"
         )
 
+    application.add_middleware(RequestBodyLimitMiddleware)
     return application
 
 

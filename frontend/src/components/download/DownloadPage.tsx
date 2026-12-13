@@ -66,9 +66,11 @@ function formatLogDate(iso: string): string {
 function ChecksumRow({
   platform,
   sha512,
+  status,
 }: {
   platform: DesktopPlatform;
   sha512: string | null;
+  status: "loading" | "ready" | "unavailable";
 }) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
@@ -108,7 +110,12 @@ function ChecksumRow({
         )}
       </div>
       <p className={styles.checksumValue}>
-        {sha512 ?? t("downloadPage.release.checksum.pending")}
+        {sha512 ??
+          t(
+            status === "unavailable"
+              ? "downloadPage.release.checksum.unavailable"
+              : "downloadPage.release.checksum.pending",
+          )}
       </p>
     </div>
   );
@@ -265,10 +272,14 @@ export function DownloadPage() {
                       <a
                         className={clsx(styles.button, detected && styles.buttonPrimary)}
                         href={releases[os].url}
-                        download
+                        {...(releases[os].resolved
+                          ? { download: true }
+                          : { target: "_blank", rel: "noopener noreferrer" })}
                       >
                         <Download aria-hidden="true" />
-                        {t(`downloadPage.platform.${os}.cta`)}
+                        {releases[os].status === "unavailable"
+                          ? t("downloadPage.platform.fallbackCta")
+                          : t(`downloadPage.platform.${os}.cta`)}
                       </a>
                     </div>
                   );
@@ -276,7 +287,9 @@ export function DownloadPage() {
               </div>
 
               <p className={clsx(styles.heroNote, styles.rise)} data-reveal="">
-                {t("downloadPage.hero.note")}
+                {current.status === "unavailable"
+                  ? t("downloadPage.hero.manifestUnavailable")
+                  : t("downloadPage.hero.note")}
               </p>
             </div>
           </div>
@@ -349,11 +362,20 @@ export function DownloadPage() {
                   <dd>
                     {current.version
                       ? `v${current.version}`
-                      : t("downloadPage.release.spec.pending")}
+                      : t(
+                          current.status === "unavailable"
+                            ? "downloadPage.release.spec.unavailable"
+                            : "downloadPage.release.spec.pending",
+                        )}
                   </dd>
                   <dt>{t("downloadPage.release.spec.released")}</dt>
                   <dd>
-                    {current.releaseDate ?? t("downloadPage.release.spec.pending")}
+                    {current.releaseDate ??
+                      t(
+                        current.status === "unavailable"
+                          ? "downloadPage.release.spec.unavailable"
+                          : "downloadPage.release.spec.pending",
+                      )}
                   </dd>
                   <dt>macOS</dt>
                   <dd>{t("downloadPage.release.spec.macValue")}</dd>
@@ -367,7 +389,12 @@ export function DownloadPage() {
                   <dd>Elastic-2.0</dd>
                 </dl>
                 {ordered.map((os) => (
-                  <ChecksumRow key={os} platform={os} sha512={releases[os].sha512} />
+                  <ChecksumRow
+                    key={os}
+                    platform={os}
+                    sha512={releases[os].sha512}
+                    status={releases[os].status}
+                  />
                 ))}
                 <p className={styles.checksumNote}>
                   {t("downloadPage.release.checksum.note")}

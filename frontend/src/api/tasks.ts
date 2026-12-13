@@ -10,6 +10,10 @@
 import { apiCall } from "./client";
 import { SESSION_EXPIRED_EVENT } from "@/lib/session-expiry";
 import { readUrl } from "@/lib/url-params";
+import { supportsApiContractV2 } from "@/lib/runtime-config";
+import { acceptsTaskUpdate, TaskFeed, taskVersion, type TaskDeletion } from "@/task-center/task-feed";
+import { readProjectTaskSnapshot, readTaskState, TaskAccessError } from "@/task-center/task-transport";
+import { createStreamClient } from "@/task-center/stream-client";
 
 export type TaskStatus =
   | "submitting"
@@ -24,6 +28,8 @@ export type TaskStatus =
 export interface TaskState {
   task_type: string;
   task_key: string;
+  task_id?: string;
+  version?: string | number;
   project_id?: string;
   username: string;
   project: string;
@@ -109,10 +115,12 @@ function resolveTaskProjectId(projectId?: string): string {
   return resolved;
 }
 
-export async function listTasks(projectId?: string): Promise<TaskState[]> {
+export async function listTasks(projectId?: string, signal?: AbortSignal): Promise<TaskState[]> {
   const resolved = resolveTaskProjectId(projectId);
+  if (supportsApiContractV2("tasks")) return (await readProjectTaskSnapshot(resolved, signal)).data as TaskState[];
   return await apiCall<TaskState[]>(
     `projects/${encodeURIComponent(resolved)}/tasks`,
+    { signal, cache: "no-store", retry: 0 },
   );
 }
 
@@ -127,13 +135,23 @@ export async function getTaskByKey(
   task_type: string,
   projectId: string,
   episode: number = 0,
+  options?: { taskId?: string; scope?: string; beatNum?: number; signal?: AbortSignal },
 ): Promise<TaskState | null> {
   // SuperTale's per-task GET is keyed by (task_type, project_id, episode);
   // for freezone we keep episode=0 and scope-search via the SSE stream
   // for the specific job_id.
   try {
+    const path = `projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(task_type)}/${episode}`;
+    const filters = new URLSearchParams();
+    if (options?.scope) filters.set("scope", options.scope);
+    if (options?.beatNum !== undefined) filters.set("beat_num", String(options.beatNum));
+    if (supportsApiContractV2("tasks")) {
+      if (options?.taskId) filters.set("task_id", options.taskId);
+      const result = await readTaskState(`api/v1/${path}`, filters, options?.signal, true);
+      return result.data as TaskState | null;
+    }
     return await apiCall<TaskState | null>(
-      `projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(task_type)}/${episode}`,
+      path, { searchParams: filters, signal: options?.signal, cache: "no-store" },
     );
   } catch {
     return null;
@@ -157,63 +175,81 @@ export interface TaskStreamHandler {
  */
 export function openTaskStream(handler: TaskStreamHandler): SseHandle {
   const projectId = resolveTaskProjectId(handler.projectId);
-  let es: EventSource | null = null;
+  const versioned = supportsApiContractV2("tasks");
+  const feed = new TaskFeed(projectId, versioned);
   let closed = false;
-  let attempt = 0;
-  let reconnectTimer: number | null = null;
-
-  const close = () => {
-    closed = true;
-    if (reconnectTimer != null) window.clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-    es?.close();
-    es = null;
+  let request: AbortController | null = null;
+  let cursor: string | undefined;
+  const refresh = async () => {
+    if (closed) return;
+    request?.abort();
+    const controller = new AbortController();
+    request = controller;
+    const startedAt = feed.beginSnapshot();
+    try {
+      const result = await readProjectTaskSnapshot(projectId, controller.signal);
+      if (closed || controller.signal.aborted) return;
+      const changes = feed.reconcile({ tasks: result.data, snapshot_version: result.snapshot_version }, startedAt);
+      if (!changes) return;
+      if (result.snapshot_version != null) cursor = String(result.snapshot_version);
+      for (const { task } of changes.updates) handler.onTask(task as TaskState);
+    } catch (error) {
+      if (closed || controller.signal.aborted) return;
+      if (error instanceof TaskAccessError) {
+        close();
+        handler.onAuthRevoked?.();
+      } else {
+        handler.onError?.(new Event("error"));
+      }
+    }
   };
-  const handleSessionExpired = () => {
-    window.removeEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired);
+  const client = createStreamClient({
+    streamPath: "/api/v1/projects/" + encodeURIComponent(projectId) + "/tasks/stream",
+    contractV2: versioned,
+    snapshotQueryParam: true,
+    after: () => cursor,
+    onEvent: (task) => {
+      if (feed.accept(task)) handler.onTask(task as TaskState);
+    },
+    onSnapshot: (snapshot, resetCursor) => {
+      if (resetCursor) {
+        request?.abort();
+        feed.reset();
+        cursor = String(snapshot.snapshot_version);
+      }
+      const changes = feed.reconcile(snapshot, feed.beginSnapshot());
+      for (const { task } of changes?.updates ?? []) handler.onTask(task as TaskState);
+    },
+    onDelete: (_key, event) => {
+      if (event) feed.delete(event);
+      else void refresh();
+    },
+    onOpened: () => void refresh(),
+    onHealth: (health) => {
+      if (health === "reconnecting") handler.onError?.(new Event("error"));
+    },
+    onAuthRevoked: () => {
+      close();
+      handler.onAuthRevoked?.();
+    },
+  });
+  function close() {
+    closed = true;
+    request?.abort();
+    client.close();
+    window.removeEventListener(SESSION_EXPIRED_EVENT, onSessionExpired);
+  }
+  function onSessionExpired() {
     close();
     handler.onAuthRevoked?.();
-  };
-  window.addEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired);
-
-  const connect = () => {
-    if (closed) return;
-    es = new EventSource(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/tasks/stream?snapshot=false`,
-      { withCredentials: true },
-    );
-
-    es.addEventListener("task_updated", (event) => {
-      attempt = 0;
-      try {
-        const data = JSON.parse((event as MessageEvent).data);
-        handler.onTask(data as TaskState);
-      } catch (err) {
-        console.warn("[freezone] task_updated parse failed", err);
-      }
-    });
-    es.addEventListener("auth_revoked", () => {
-      handler.onAuthRevoked?.();
-    });
-    es.onerror = (err) => {
-      handler.onError?.(err);
-      es?.close();
-      es = null;
-      if (closed) return;
-      attempt += 1;
-      const delay = Math.min(30_000, 1_000 * 2 ** Math.max(0, attempt - 1));
-      reconnectTimer = window.setTimeout(connect, delay);
-    };
-  };
-
-  connect();
-
-  return {
-    close() {
-      close();
-      window.removeEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired);
-    },
-  };
+  }
+  window.addEventListener(SESSION_EXPIRED_EVENT, onSessionExpired);
+  if (versioned) {
+    void refresh().then(() => { if (!closed) client.start(); });
+  } else {
+    client.start();
+  }
+  return { close };
 }
 
 // ---------------------------------------------------------------------- //
@@ -225,6 +261,9 @@ interface PendingResolver {
   resolve: (task: TaskState) => void;
   reject: (err: Error) => void;
   projectId: string;
+  taskKey: string;
+  expectedId?: string;
+  lastObservation?: TaskStateEvent;
   startedAt: number;
   /** Idle budget: how long we tolerate hearing *nothing* about this task. */
   budgetMs: number;
@@ -244,7 +283,7 @@ type TaskStateEvent = Omit<TaskState, "result"> & {
 
 interface ProjectPoller {
   timer: number | null;
-  inFlight: boolean;
+  request: AbortController | null;
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 4000;
@@ -292,6 +331,7 @@ const pollersByProject = new Map<string, ProjectPoller>();
 
 function closeAllTaskMonitoring(err?: Error): void {
   for (const [, poller] of pollersByProject) {
+    poller.request?.abort();
     if (poller.timer != null) {
       window.clearTimeout(poller.timer);
     }
@@ -304,6 +344,21 @@ function closeAllTaskMonitoring(err?: Error): void {
     }
     pendingByTaskKey.clear();
   }
+}
+
+export function rejectProjectTaskWaiters(projectId: string, error: Error): void {
+  for (const [key, pending] of pendingByTaskKey) {
+    if (pending.projectId !== projectId) continue;
+    pending.reject(error);
+    pendingByTaskKey.delete(key);
+  }
+  maybeStopProjectMonitoring(projectId);
+}
+
+if (typeof window !== "undefined") {
+  const cancelMonitoring = () => closeAllTaskMonitoring(new Error("Task session closed"));
+  window.addEventListener(SESSION_EXPIRED_EVENT, cancelMonitoring);
+  window.addEventListener("region-switch", cancelMonitoring);
 }
 
 function pendingCountForProject(projectId: string): number {
@@ -319,6 +374,7 @@ function maybeStopProjectMonitoring(projectId: string): void {
 
   const poller = pollersByProject.get(projectId);
   if (poller) {
+    poller.request?.abort();
     if (poller.timer != null) {
       window.clearTimeout(poller.timer);
     }
@@ -327,23 +383,32 @@ function maybeStopProjectMonitoring(projectId: string): void {
 
 }
 
-function settleTask(task: TaskStateEvent): void {
-  const pending = pendingByTaskKey.get(task.task_key);
-  if (!pending) return;
-  if (task.status === "completed") {
-    pending.resolve(task as TaskState);
-    pendingByTaskKey.delete(task.task_key);
-    maybeStopProjectMonitoring(pending.projectId);
-  } else if (task.status === "failed" || task.status === "cancelled") {
-    pending.reject(new TaskCompletionError(task.error ?? `task ${task.status}`, task.status, task.task_key));
-    pendingByTaskKey.delete(task.task_key);
-    maybeStopProjectMonitoring(pending.projectId);
-  } else {
-    // submitting / queued / running: the server just told us the job is alive,
-    // so the idle budget starts over. Queue time must not eat execution time.
-    pending.lastSeenAt = Date.now();
-    pending.lastStatus = task.status;
+function settleTask(task: TaskStateEvent, projectId: string, fromPoll = false, exactOnly = false): void {
+  if (!projectId || (task.project_id && task.project_id !== projectId)) return;
+  for (const [key, pending] of pendingByTaskKey) {
+    if (pending.projectId !== projectId || pending.taskKey !== task.task_key ||
+        (exactOnly && !pending.expectedId) ||
+        (pending.expectedId && pending.expectedId !== task.task_id)) continue;
+    if (!acceptsTaskUpdate(pending.lastObservation, task)) {
+      if (fromPoll && pending.lastObservation?.version === task.version && pending.lastStatus === task.status) {
+        pending.lastSeenAt = Date.now();
+      }
+      continue;
+    }
+    pending.lastObservation = task;
+    pending.expectedId ??= task.task_id;
+    if (task.status === "completed") {
+      pending.resolve(task as TaskState);
+    } else if (task.status === "failed" || task.status === "cancelled") {
+      pending.reject(new TaskCompletionError(task.error ?? `task ${task.status}`, task.status, task.task_key));
+    } else {
+      pending.lastSeenAt = Date.now();
+      pending.lastStatus = task.status;
+      continue;
+    }
+    pendingByTaskKey.delete(key);
   }
+  maybeStopProjectMonitoring(projectId);
 }
 
 /**
@@ -357,18 +422,18 @@ function settleTask(task: TaskStateEvent): void {
  */
 function detachIdlePending(projectId: string): void {
   const now = Date.now();
-  for (const [taskKey, pending] of pendingByTaskKey) {
+  for (const [key, pending] of pendingByTaskKey) {
     if (pending.projectId !== projectId) continue;
     if (now - pending.lastSeenAt <= pending.budgetMs) continue;
     pending.reject(
       new TaskPollTimeoutError(
-        taskKey,
+        pending.taskKey,
         now - pending.startedAt,
         now - pending.lastSeenAt,
         pending.lastStatus,
       ),
     );
-    pendingByTaskKey.delete(taskKey);
+    pendingByTaskKey.delete(key);
   }
 }
 
@@ -379,12 +444,25 @@ function detachIdlePending(projectId: string): void {
  * generation code consumes that same stream through this function and keeps
  * HTTP polling only as a reconnect/missed-event fallback.
  */
-export function publishTaskState(task: TaskStateEvent): void {
-  settleTask(task);
+export function publishTaskState(task: TaskStateEvent, projectId = task.project_id ?? task.project, exactOnly = false): void {
+  settleTask(task, projectId, false, exactOnly);
 }
 
 export function publishTaskSnapshot(tasks: TaskStateEvent[]): void {
-  for (const task of tasks) settleTask(task);
+  for (const task of tasks) publishTaskState(task);
+}
+
+export function publishTaskDeletion(projectId: string, deletion: TaskDeletion): void {
+  const version = taskVersion(deletion.version);
+  if (!deletion.task_id || version === null || (deletion.project_id && deletion.project_id !== projectId)) return;
+  for (const [key, pending] of pendingByTaskKey) {
+    if (pending.projectId !== projectId || pending.taskKey !== deletion.task_key ||
+        pending.expectedId !== deletion.task_id || (taskVersion(pending.lastObservation?.version) ?? -1n) >= version) continue;
+    const now = Date.now();
+    pending.reject(new TaskPollTimeoutError(pending.taskKey, now - pending.startedAt, now - pending.lastSeenAt, pending.lastStatus));
+    pendingByTaskKey.delete(key);
+  }
+  maybeStopProjectMonitoring(projectId);
 }
 
 /**
@@ -395,11 +473,11 @@ export function publishTaskSnapshot(tasks: TaskStateEvent[]): void {
 function ensureProjectPoller(projectId: string): void {
   if (pollersByProject.has(projectId)) return;
 
-  const poller: ProjectPoller = { timer: null, inFlight: false };
+  const poller: ProjectPoller = { timer: null, request: null };
   pollersByProject.set(projectId, poller);
 
   const schedule = () => {
-    if (!pollersByProject.has(projectId)) return;
+    if (pollersByProject.get(projectId) !== poller) return;
     poller.timer = window.setTimeout(run, DEFAULT_POLL_INTERVAL_MS);
   };
 
@@ -409,29 +487,34 @@ function ensureProjectPoller(projectId: string): void {
       pollersByProject.delete(projectId);
       return;
     }
-    if (poller.inFlight) {
-      schedule();
-      return;
-    }
-
-    poller.inFlight = true;
+    const request = new AbortController();
+    poller.request = request;
+    const startedWith = new Map(Array.from(pendingByTaskKey, ([key, value]) => [key, value.lastObservation]));
     try {
-      const tasks = await listTasks(projectId);
-      const tasksByKey = new Map(tasks.map((task) => [task.task_key, task]));
-      publishTaskSnapshot(tasks);
-      for (const [taskKey, pending] of pendingByTaskKey) {
-        if (pending.projectId !== projectId) continue;
-        const found = tasksByKey.get(taskKey);
-        // Terminal → settles; non-terminal → refreshes the idle deadline.
-        if (found) settleTask(found);
+      const tasks = await listTasks(projectId, request.signal);
+      if (request.signal.aborted || pollersByProject.get(projectId) !== poller) return;
+      for (const task of tasks) {
+        if (task.version == null) {
+          const conflict = Array.from(pendingByTaskKey).some(([key, pending]) =>
+            pending.projectId === projectId && pending.taskKey === task.task_key &&
+            (!startedWith.has(key) || startedWith.get(key) !== pending.lastObservation));
+          if (conflict) continue;
+        }
+        settleTask(task, projectId, true);
       }
-    } catch {
+    } catch (error) {
+      if (request.signal.aborted || pollersByProject.get(projectId) !== poller) return;
+      const status = error instanceof TaskAccessError ? error.status : (error as { status?: unknown })?.status;
+      if (status === 401 || status === 403) {
+        rejectProjectTaskWaiters(projectId, new TaskAccessError(status));
+        return;
+      }
       // Transient list failure. Don't skip the sweep below: "the task list has
       // been unreachable for a whole budget" is exactly one of the two ways the
       // server goes quiet, and swallowing it here would leave the caller
       // awaiting a promise nothing can ever settle.
     } finally {
-      poller.inFlight = false;
+      poller.request = null;
     }
 
     detachIdlePending(projectId);
@@ -462,10 +545,11 @@ function ensureProjectPoller(projectId: string): void {
 export function awaitTaskCompletion(
   taskKey: string,
   projectId: string,
-  options?: { timeoutMs?: number; taskType?: string | null },
+  options?: { timeoutMs?: number; taskType?: string | null; taskId?: string },
 ): Promise<TaskState> {
   const resolved = resolveTaskProjectId(projectId);
-  const existing = pendingByTaskKey.get(taskKey);
+  const pendingKey = JSON.stringify([resolved, taskKey, options?.taskId]);
+  const existing = pendingByTaskKey.get(pendingKey);
   if (existing) {
     return existing.promise;
   }
@@ -484,8 +568,8 @@ export function awaitTaskCompletion(
     rejectTask = reject;
   });
   const promise = pending.finally(() => {
-    if (pendingByTaskKey.get(taskKey) === entry) {
-      pendingByTaskKey.delete(taskKey);
+    if (pendingByTaskKey.get(pendingKey) === entry) {
+      pendingByTaskKey.delete(pendingKey);
     }
     maybeStopProjectMonitoring(resolved);
   });
@@ -494,12 +578,14 @@ export function awaitTaskCompletion(
     resolve: resolveTask,
     reject: rejectTask,
     projectId: resolved,
+    taskKey,
+    expectedId: options?.taskId,
     startedAt,
     budgetMs,
     lastSeenAt: startedAt,
     lastStatus: null,
   };
-  pendingByTaskKey.set(taskKey, entry);
+  pendingByTaskKey.set(pendingKey, entry);
   return promise;
 }
 

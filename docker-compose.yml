@@ -1,7 +1,8 @@
 # ReelForge CE — 源码构建（默认入口）：直接用本仓库构建 api 与 web 两个服务。
 #   cp .env.example .env && docker compose up -d --build
-# 运行定义（env / 端口 / 卷 / 健康检查）全部 extends 自 docker-compose.release.yml，这里增加 build 与本地镜像名。
-# 只想拉已发布镜像：docker compose -f docker-compose.release.yml up -d
+# 运行定义全部 extends 自 docker-compose.release.yml（包含回环端口绑定、stop_grace_period 与健康检查）。
+# 只想拉已发布镜像（reelforge/reelforge 与 reelforge/reelforge-frontend）：
+#   docker compose -f docker-compose.release.yml up -d
 # 模型调用采用直连多渠道架构，无需额外克隆或部署本地网关。
 # 本地构建的镜像命名为 reelforge-local/*，不会覆盖本机缓存里的 reelforge/* 发布镜像。
 services:

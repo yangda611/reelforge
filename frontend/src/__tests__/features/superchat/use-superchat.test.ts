@@ -10,6 +10,7 @@ import {
 } from "@/features/freezone/canvasChatCommands";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeMessage } from "@/features/superchat/message";
+import * as runtimeConfig from "@/lib/runtime-config";
 import { buildCanvasCommandToolResultPayloadForTest } from "@/features/freezone/canvasCommandToolResult";
 import {
   SUPERCHAT_CANVAS_COMMAND_EVENT,
@@ -5821,7 +5822,8 @@ describe("useSuperChat websocket lifecycle", () => {
     expect(hook.result.current.busy).toBe(false);
   });
 
-  it("closes the websocket when no terminal frame arrives within the abort grace window", async () => {
+  it("waits for the targeted v2 terminal status, preserves input at 30s and ignores stale terminal frames", async () => {
+    const capability = vi.spyOn(runtimeConfig, "supportsApiContractV2").mockImplementation((contract) => contract === "chat_cancel");
     apiPostMock.mockClear();
     const sentFrames: string[] = [];
     const closeCalls: Array<[number | undefined, string | undefined]> = [];
@@ -5874,12 +5876,18 @@ describe("useSuperChat websocket lifecycle", () => {
       } as MessageEvent);
     });
     await waitFor(() => expect(hook.result.current.connected).toBe(true));
+    act(() => hook.result.current.abort());
+    expect(apiPostMock).not.toHaveBeenCalledWith("api/v1/chat/cancel", expect.anything());
     act(() => {
       expect(hook.result.current.send("cancel me", [])).toBe(true);
     });
+    const sent = () => sentFrames.map((frame) => JSON.parse(frame));
+    const turnId = sent().find((frame) => frame.type === "chat.message").turn_id;
 
     vi.useFakeTimers();
     act(() => hook.result.current.abort());
+    expect(apiPostMock).toHaveBeenCalledWith("api/v1/chat/cancel", { searchParams: { contract: 2 }, json: { scope, turn_id: turnId } });
+    expect(hook.result.current.stopStatus).toBe("stopping");
     expect(closeCalls).toEqual([]);
 
     act(() => {
@@ -5890,8 +5898,22 @@ describe("useSuperChat websocket lifecycle", () => {
     act(() => {
       vi.advanceTimersByTime(1);
     });
-    // 服务端一直不给终态帧时才自救：关掉并让 onclose 重连，用历史对账。
-    expect(closeCalls).toEqual([[4000, "client abort"]]);
+    expect(closeCalls).toEqual([]);
+    expect(hook.result.current.stopStatus).toBe("unconfirmed");
+    expect(hook.result.current.send("my next draft")).toBe(false);
+    expect(sent()).toContainEqual({ type: "scope.set", scope, turn_id: turnId });
+    const receive = (frame: unknown) => act(() => sockets[0].onmessage?.({ data: JSON.stringify(frame) } as MessageEvent));
+    receive({ type: "scope.changed", scope, history: [], busy: false, turn_status: { turn_id: "other", status: "cancelled" } });
+    expect(hook.result.current.busy).toBe(true);
+    receive({ type: "scope.changed", scope, history: [], busy: false, turn_status: { turn_id: turnId, status: "cancelled" } });
+    expect(hook.result.current.stopStatus).toBeNull();
+    act(() => expect(hook.result.current.send("my next draft")).toBe(true));
+    const currentTurn = hook.result.current.activeTurnId;
+    receive({ type: "chat.done", scope, turn_id: turnId, status: "cancelled" });
+    receive({ type: "error", scope, turn_id: turnId, message: "late error" });
+    expect(hook.result.current.activeTurnId).toBe(currentTurn);
+    expect(hook.result.current.busy).toBe(true);
+    capability.mockRestore();
   });
 
   it("defaults freezone canvas execution context to manual confirmation", () => {

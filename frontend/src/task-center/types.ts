@@ -21,6 +21,7 @@ export type TaskStatus =
 export interface TaskState {
   task_key: string;
   task_id: string;
+  version?: string | number;
   task_type: string;
   username: string;
   project: string;

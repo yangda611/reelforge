@@ -1320,6 +1320,7 @@ async def test_cancelled_ply_upload_keeps_single_slot_until_worker_finishes(
 @pytest.mark.asyncio
 async def test_asset_upload_workers_are_bounded_to_two():
     from novelvideo.api.upload_workers import (
+        ASSET_UPLOAD_CONCURRENCY,
         asset_upload_limiter,
         run_asset_upload_operation,
     )
@@ -1333,19 +1334,20 @@ async def test_asset_upload_workers_are_bounded_to_two():
         assert release.wait(timeout=5)
         return index
 
+    total_tasks = ASSET_UPLOAD_CONCURRENCY + 1
     tasks = [
         asyncio.create_task(run_asset_upload_operation(blocking_upload, index))
-        for index in range(3)
+        for index in range(total_tasks)
     ]
     try:
-        first_two = {await started.get(), await started.get()}
+        first_batch = {await started.get() for _ in range(ASSET_UPLOAD_CONCURRENCY)}
 
-        assert len(first_two) == 2
-        assert asset_upload_limiter().borrowed_tokens == 2
+        assert len(first_batch) == ASSET_UPLOAD_CONCURRENCY
+        assert asset_upload_limiter().borrowed_tokens == ASSET_UPLOAD_CONCURRENCY
         assert started.empty()
     finally:
         release.set()
-    assert sorted(await asyncio.gather(*tasks)) == [0, 1, 2]
+    assert sorted(await asyncio.gather(*tasks)) == list(range(total_tasks))
 
 
 @pytest.mark.asyncio

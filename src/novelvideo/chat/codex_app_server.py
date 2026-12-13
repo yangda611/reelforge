@@ -89,6 +89,8 @@ def _read_launch_log_detail(
     max_chars: int = 2000,
 ) -> tuple[str, str]:
     """Return (full_launch_text, tail_display_text) written since ``start_offset``."""
+    from novelvideo.utils.error_redaction import redact_sensitive_text
+
     try:
         with log_path.open("rb") as handle:
             size = handle.seek(0, os.SEEK_END)
@@ -97,7 +99,9 @@ def _read_launch_log_detail(
             raw = handle.read()
     except OSError:
         return "", ""
-    full_text = _ANSI_ESCAPE_RE.sub("", raw.decode("utf-8", errors="replace")).strip()
+    full_text = redact_sensitive_text(
+        _ANSI_ESCAPE_RE.sub("", raw.decode("utf-8", errors="replace")).strip()
+    )
     if not full_text:
         return "", ""
     if len(full_text) <= max_chars:
@@ -576,6 +580,9 @@ class _SharedCodexRuntime:
                 process_env = _node_process_env(env)
                 process_env["CODEX_HOME"] = str(codex_home)
                 log_path = _app_server_log_path(codex_home)
+                from novelvideo.utils.error_redaction import rotate_log_file_if_oversized
+
+                rotate_log_file_if_oversized(log_path)
                 log_path.touch(mode=0o600, exist_ok=True)
                 log_path.chmod(0o600)
 

@@ -835,7 +835,7 @@ def test_scene_reference_feature_quote_resolves_selected_bottom_model(monkeypatc
 
     assert params["pricing_kind"] == "image"
     assert params["pricing_model"] == "gpt-image-2"
-    assert params["pricing_params"] == {"size": "1K", "quality": "medium"}
+    assert params["pricing_params"] == {"size": "4K", "quality": "medium"}
     assert params["pricing_model_selection"] == "newapi_gpt_image2"
 
 
@@ -909,7 +909,7 @@ async def test_generation_credit_cost_route_adds_character_image_params(monkeypa
         model_credits,
         expected_kind="image",
         expected_model="gpt-image-2",
-        expected_params={"size": "1K", "quality": "medium"},
+        expected_params={"size": "4K", "quality": "medium"},
         expected_quantity=1,
         cost=13,
     )

@@ -219,7 +219,6 @@ async def test_single_video_generation_uses_prompt_panel_config_for_custom_backe
     monkeypatch, tmp_path
 ) -> None:
     import json
-    from pathlib import Path
     from novelvideo.api.routes import generation
     from novelvideo.api.schemas import SingleVideoRequest
 
@@ -736,6 +735,12 @@ async def test_single_video_normalizes_duration_before_billing_and_enqueue(
         ),
         user={"username": "alice"},
     )
+
+    if requested_duration > expected_duration:
+        assert response["ok"] is False
+        assert str(expected_duration) in str(response.get("error") or "")
+        assert calls == []
+        return
 
     assert response["ok"] is True
     payload = calls[0]["payload"]

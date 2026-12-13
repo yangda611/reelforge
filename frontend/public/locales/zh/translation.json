@@ -73,7 +73,8 @@
       "introStep1": "虾料：上传小说或粘贴文本",
       "introStep2": "虾画：从模板开始，生成剧本和分镜",
       "introStep3": "合成：导出成片",
-      "introStart": "开始创作"
+      "introStart": "开始创作",
+      "introTagline": "把小说或想法变成短剧"
     },
     "logoHomeTooltip": "点击返回项目管理中心"
   },
@@ -333,7 +334,8 @@
     "hero": {
       "subtitle": "从一本小说到成片：剧集规划、角色设定、场景分镜、首帧渲染、视频生成、成片合成。主线按流程一步步推，虾画在节点画布上自由编排，两边共用同一批资产。桌面客户端把本地素材、长任务渲染和自动更新一并接管。",
       "note": "安装包直连 CDN，内置自动更新，装一次就不用再回来。",
-      "history": "全部平台的历史版本见"
+      "history": "全部平台的历史版本见",
+      "manifestUnavailable": "当前桌面端发布清单暂不可用，点击按钮可前往 GitHub Releases 获取安装包。"
     },
     "platform": {
       "detected": "你的系统",
@@ -353,7 +355,8 @@
         "arch": "x64",
         "requirement": "Windows 10 或更高",
         "cta": "下载 Windows 版"
-      }
+      },
+      "fallbackCta": "前往 GitHub Releases"
     },
     "preview": {
       "eyebrow": "界面",
@@ -397,14 +400,16 @@
         "windowsValue": "10+ · x64",
         "autoUpdate": "自动更新",
         "autoUpdateValue": "已启用",
-        "license": "授权"
+        "license": "授权",
+        "unavailable": "暂不可用"
       },
       "checksum": {
         "label": "SHA-512",
         "note": "base64 编码，每条各自对应上方同名平台的安装包",
         "copy": "复制",
         "copied": "已复制",
-        "pending": "获取中"
+        "pending": "获取中",
+        "unavailable": "暂不可用（请以 GitHub Releases 为准）"
       }
     },
     "changelog": {
@@ -552,6 +557,10 @@
     }
   },
   "aiAssistant": {
+    "stoppingTurn": "正在停止…",
+    "stopUnconfirmed": "服务器尚未确认停止。",
+    "checkStopStatus": "检查状态",
+    "retryStop": "重试停止",
     "clearChat": {
       "title": "清空当前聊天？",
       "description": "当前聊天记录将被删除，下一条消息会开启新的 Agent 上下文。画布、项目和其他聊天不会受影响；进行中的生成任务不会被取消。",
@@ -1258,6 +1267,14 @@
         "title": "画布保存冲突",
         "detail": "画布已被其他窗口或用户修改。刷新会丢弃当前本地未保存修改，另存为副本会保留当前画布。",
         "snapshotHint": "本地未保存修改已暂存到浏览器，可下载备份后再决定是否刷新。",
+        "saveFailedTitle": "画布保存失败",
+        "loadFailedTitle": "画布加载失败",
+        "retrySave": "重新保存",
+        "keepEditing": "继续编辑",
+        "discardAndReload": "放弃修改并重载",
+        "confirmDiscard": "确定放弃本地修改并打开服务器上的版本吗？",
+        "reloadFailed": "未能加载服务器版本，仍可恢复草稿。",
+        "exportLegacy": "导出旧版浏览器备份",
         "refresh": "刷新",
         "saveCopy": "另存为副本",
         "savingCopy": "保存中...",
@@ -2278,6 +2295,7 @@
     }
   },
   "project": {
+    "noSwitchableProjects": "没有可切换的项目。",
     "create": "创建项目",
     "createCard": "新建项目",
     "actionsLabel": "项目操作",
@@ -2661,6 +2679,8 @@
     "yearsAgo": "{{count}} 年前"
   },
   "common": {
+    "queryLoadFailed": "加载失败。",
+    "queryRefreshFailed": "刷新失败，正在显示上次加载的数据。",
     "loading": "加载中...",
     "back": "返回",
     "error": "出错了",
@@ -3331,7 +3351,8 @@
       },
       "logs": {
         "placeholder": "暂无日志输出。"
-      }
+      },
+      "localTimeSuffix": "{{time}}（本地时间）"
     },
     "status": {
       "submitting": "投递中",
@@ -3425,7 +3446,12 @@
       "sourceTextLabel": "分镜源文本",
       "sourceTextLabelNarrated": "AI改写稿 / 原文副本",
       "sourceTextLabelDrama": "原文副本",
-      "sourceTextMeta": "编辑后的内容自动保存，当前共 {{count}} 行",
+      "sourceTextMeta": "离开输入框时自动保存 · {{count}} 字",
+      "paragraphCount": "{{count}} 段",
+      "leaveDraftTitle": "原文修改尚未保存",
+      "leaveDraftPrompt": "离开本集前要保存原文修改吗？",
+      "discardAndLeave": "放弃并继续",
+      "saveAndLeave": "保存并继续",
       "sourceTextPlaceholder": "填写用于逐行生成分镜的本集源文本。",
       "sourceTextPlaceholderNarrated": "点击 AI改写生成解说稿，或直接编辑原文副本后生成脚本。",
       "sourceTextPlaceholderDrama": "原文副本会用于生成脚本，可直接编辑。",
@@ -3917,7 +3943,23 @@
         "allVideosReady": "本集所有分镜均已有视频",
         "videosEnqueued": "已批量入队 {{count}} 个分镜视频",
         "videosDeferredSuffix": "，{{count}} 个因队列已满暂缓",
-        "videosErrorsSuffix": "，{{count}} 个预检未通过"
+        "videosErrorsSuffix": "，{{count}} 个预检未通过",
+        "feedbackAllReady": "所选 {{count}} 个分镜均已就绪",
+        "bucketSeparator": "；",
+        "bucketReady": "已就绪 {{count}} 个",
+        "bucketEnqueued": "已排队 {{count}} 个",
+        "bucketDeferred": "{{count}} 个因队列上限延后，需稍后重新提交",
+        "bucketFailed": "失败 {{count}} 个",
+        "bucketInvalid": "无效 {{count}} 个",
+        "feedbackPartialTitle": "部分分镜提交失败",
+        "issueItemFailed": "分镜 #{{beat}} 失败：{{reason}}",
+        "issueItemInvalid": "分镜 #{{beat}} 无效：{{reason}}",
+        "invalidReasonDefault": "分镜不可提交",
+        "retryFailedCount": "仅重试失败项 ({{count}})",
+        "capacityLimitedTitle": "并发队列已达上限",
+        "capacityLimitedFallback": "当前视频生成队列已满，暂无法提交，请稍后重试。",
+        "capacityLimitedBeats": "未入队分镜：{{beats}}",
+        "submissionUnconfirmed": "提交结果未确认，请查看任务状态后再重试"
       },
       "verify": {
         "notRun": "未执行",
@@ -3996,7 +4038,17 @@
       "blockerSubtitle": "以下镜头还缺少素材，补齐后才能合成",
       "missingItemSeparator": "、",
       "missingItems": "缺失：{{items}}",
-      "beatLabel": "镜头"
+      "beatLabel": "镜头",
+      "prefSaving": "保存中…",
+      "prefSaveRollback": "保存失败，已恢复原设置",
+      "prefSaveRetry": "重试",
+      "missingClipsError": "缺少分镜视频（{{beats}}），请先补齐后再合成",
+      "missingClipsGeneric": "存在缺失的分镜视频，无法开始合成",
+      "previousFinalPreserved": "已保留上次成片",
+      "subtitleStatusApplied": "已写入字幕",
+      "subtitleStatusNoCues": "无可用字幕",
+      "subtitleStatusNoCuesNotice": "当前分集未检测到可用字幕，已按无字幕生成成片。",
+      "subtitleStatusDisabled": "未开启字幕"
     },
     "gate": {
       "scriptIdentitiesRequired": "此集尚未规划身份,请先在源材料中选择角色身份",
@@ -4122,6 +4174,56 @@
       "batchNoStartable": "所有剧集均已在运行、待验收或已完成状态",
       "batchStartedToast": "已并发启动 {{count}} 集两段式托管（各集独立推进至资产验收点）",
       "batchStartButton": "并发启动未完成集 ({{count}})"
+    },
+    "scriptBeatPreview": {
+      "assetKind": {
+        "identity": "角色",
+        "scene": "场景",
+        "prop": "道具",
+        "voice": "音色",
+        "first_frame": "首帧"
+      },
+      "batchFillMissingPrompts": "补全缺失提示词 ({{count}})",
+      "batchGeneratingPrompts": "批量更新中...",
+      "batchRegenPrompts": "批量更新视频提示词",
+      "durationAssessmentTitle": "【时长评估】",
+      "constraintSatisfied": "满足约束",
+      "languageLabel": "语言：",
+      "defaultLanguage": "普通话",
+      "segmentConstraintLabel": "分段约束：",
+      "maxSegmentSeconds": "单段上限{{seconds}}秒",
+      "segmentsTotalLabel": "大段 / 总长：",
+      "segmentsTotalValue": "{{segments}} 大段 / {{seconds}}秒",
+      "styleRatioLabel": "画风 / 比例：",
+      "defaultStyle": "默认",
+      "assetManifestTitle": "【素材准备清单】",
+      "assetReady": "已就绪",
+      "assetPending": "待绑定",
+      "segmentLabel": "大段{{number}}",
+      "segmentLabelWithTitle": "大段{{number}} ｜ {{title}}",
+      "shotCountBadge": "{{count}} 个分镜",
+      "plannedDurationBadge": "计划段长 {{seconds}}秒",
+      "promptReady": "提示词已就绪",
+      "promptPending": "提示词待生成",
+      "syncingPrompt": "更新中...",
+      "syncPrompt": "更新视频提示词",
+      "shotTitleFallback": "大段{{beat}}-分镜{{shot}}",
+      "editShot": "编辑",
+      "fieldSubTitle": "小标题",
+      "fieldPlannedSeconds": "计划秒数",
+      "fieldShotScale": "景别",
+      "fieldCameraAngle": "视角",
+      "fieldCameraMotion": "运镜",
+      "fieldShotContent": "分镜内容",
+      "fieldSpokenText": "台词 / 内心独白（原句保留）",
+      "cancelEdit": "取消",
+      "saveShot": "保存分镜",
+      "shotBasicInfoLabel": "镜头基础信息：",
+      "plannedSecondsShort": "计划{{seconds}}秒",
+      "defaultShotScale": "中景",
+      "defaultCameraAngle": "平视",
+      "defaultCameraMotion": "固定机位",
+      "shotContentLabel": "分镜内容："
     }
   },
   "audioType": {
@@ -4286,7 +4388,12 @@
       "originalDesc": "从空白剧本开始写，再生成分镜",
       "blank": "空白画布",
       "blankDesc": "什么都没有，自己慢慢搭",
-      "groupLabel": "剧本 → 脚本生成器"
+      "groupLabel": "剧本 → 脚本生成器",
+      "novelNodeName": "小说改编 · 剧本",
+      "novelPrompt": "把导入的小说第一章改编成短剧第一集：保留原著的核心冲突，拆成 10 个分镜，每个分镜一句话交代画面、人物和台词。",
+      "originalNodeName": "原创剧本",
+      "originalPrompt": "写一个 1 分钟短剧剧本：雨夜、旧车站、一封迟到的信。先写故事梗概，再拆成 10 个分镜。",
+      "storyboardGenNodeName": "脚本生成器"
     },
     "emptyHintAfterTab": "键或双击鼠标新建节点",
     "nodePlacement": {
@@ -5534,6 +5641,13 @@
       "flagOff": "关闭",
       "makeStory": "组成互动影游",
       "noVariablesHint": "先在组头「故事变量」添加变量,才能设条件 / 效果"
+    },
+    "vision": {
+      "overviewLabel": "画布视觉概览"
+    },
+    "chatCommands": {
+      "clearCanvas": "清空画布",
+      "noClearableNodes": "画布中没有可清空的普通节点或连接"
     }
   },
   "tool": {
@@ -7192,7 +7306,17 @@
       "clearCaptureList": "清空截图列表",
       "captureN": "截图 {{id}}",
       "downloadCaptureN": "下载截图 {{id}}"
-    }
+    },
+    "zoomToolbar": "缩放控制",
+    "zoomOut": "缩小",
+    "zoomIn": "放大",
+    "zoomPercentLabel": "当前缩放 {{percent}}%",
+    "resetView": "重置视图（100%）",
+    "downloadImage": "下载图片",
+    "loadingMedia": "加载中…",
+    "loadFailed": "媒体加载失败",
+    "retry": "重试",
+    "noValidMedia": "暂无有效媒体可预览"
   },
   "split": {
     "title": "分格抽取",

@@ -604,17 +604,23 @@ def _path(kind: str, key: str, bridge_dir: str | Path | None = None) -> Path:
 
 
 def _write_json(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
+    from novelvideo.utils.windows_paths import extended_windows_path
+
+    ext_parent = extended_windows_path(path.parent)
+    ext_parent.mkdir(parents=True, exist_ok=True)
+    tmp = extended_windows_path(path.with_suffix(path.suffix + f".{os.getpid()}.tmp"))
+    ext_path = extended_windows_path(path)
     tmp.write_text(_canonical_json(data), encoding="utf-8")
-    tmp.replace(path)
+    tmp.replace(ext_path)
     if path.name.endswith((".pending.json", ".result.json")):
         _notify_bridge(path.parent)
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
+    from novelvideo.utils.windows_paths import extended_windows_path
+
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(extended_windows_path(path).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
     except Exception:
@@ -623,8 +629,10 @@ def _read_json(path: Path) -> dict[str, Any] | None:
 
 
 def _unlink_if_exists(path: Path) -> None:
+    from novelvideo.utils.windows_paths import extended_windows_path
+
     try:
-        path.unlink()
+        extended_windows_path(path).unlink()
     except FileNotFoundError:
         return
 

@@ -376,6 +376,7 @@ def test_save_canvas_prunes_history_to_retention_limit(tmp_path: Path) -> None:
         )
         assert result.payload["revision"] == revision + 1
 
+    canvas_store._history_executor.submit(lambda: None).result(timeout=3)
     history_files = list((canvas_file.parent / "_history").glob("default.rev*.json"))
     assert len(history_files) == canvas_store.HISTORY_RETENTION_LIMIT
     assert not list((canvas_file.parent / "_history").glob("default.rev0.*.json"))
@@ -619,7 +620,9 @@ def test_soft_delete_canvas_clears_idempotency_file(tmp_path: Path) -> None:
         build_payload=lambda _existing: {"revision": 2, "nodes": [{"id": "n2"}], "edges": []},
     )
     idem_path = canvas_store.canvas_idempotency_path(project_dir, "default")
-    assert idem_path.exists(), "precondition: idempotency cache should have been written"
+    assert canvas_store.find_idempotency_entry(project_dir, "default", "save-1")
+    idem_path.parent.mkdir(parents=True, exist_ok=True)
+    idem_path.write_text('{"entries":[]}', encoding="utf-8")
 
     canvas_store.soft_delete_canvas(project_dir, "default", deleted_by="alice")
 

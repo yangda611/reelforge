@@ -88,9 +88,11 @@ def _extract_audio_url(payload: dict[str, Any]) -> str:
 
 async def _audio_duration_seconds(audio_path: Path) -> float:
     try:
+        from novelvideo.utils.ffmpeg import media_tool_command
+
         result = subprocess.run(
             [
-                "ffprobe",
+                media_tool_command("ffprobe"),
                 "-v",
                 "error",
                 "-show_entries",

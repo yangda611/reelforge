@@ -1631,6 +1631,7 @@ class HermesSdkThread:
         image_blocks = _image_prompt_blocks(images)
         await self._prepare()
         turn_id = uuid.uuid4().hex
+        self.active_turn_id = turn_id
         try:
             assert self._proc is not None and self._proc.stdout is not None
             # ACP transports inline images alongside the text for this turn.
@@ -1899,6 +1900,7 @@ class HermesSdkThread:
                     story_write_continuation.observe(ev)
                     yield ev
         finally:
+            self.active_turn_id = None
             # Don't kill subprocess here — caller may want to send more prompts.
             # HermesPool handles cleanup on idle / shutdown.
             self._clear_pending_permissions_for_turn(turn_id)

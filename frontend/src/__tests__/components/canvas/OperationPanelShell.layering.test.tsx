@@ -23,6 +23,6 @@ it('仅打开内联操作面板的视频节点匹配层级提升规则，展开�
   expect(view.container.querySelector(selector)).toBeNull();
   view.unmount();
   expect(document.querySelector(selector)).toBeNull();
-  const css = readFileSync('src/index.css', 'utf8');
+  const css = readFileSync('src/index.css', 'utf8').replace(/\r\n/g, '\n');
   expect(css).toContain(`${selector} {\n  z-index: 1003 !important;`);
 });

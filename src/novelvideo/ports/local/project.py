@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import shutil
 import sqlite3
-from dataclasses import replace
+import time
+import uuid
+from contextlib import closing
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -14,6 +19,13 @@ from ulid import ULID
 
 from novelvideo.ports.project import Principal, ProjectRecord
 from novelvideo.shared.project_dirs import default_project_dirs
+from novelvideo.utils.windows_paths import extended_windows_path
+
+
+class ProjectLifecycleConflict(RuntimeError):
+    def __init__(self, code: str = "project_lifecycle_conflict"):
+        self.code = code
+        super().__init__(code)
 
 
 def _now_iso() -> str:
@@ -116,14 +128,26 @@ class SQLiteProjectRegistry:
                         ON projects(status, updated_at DESC);
                     CREATE INDEX IF NOT EXISTS projects_home_node_idx
                         ON projects(home_node_id);
+                    CREATE TABLE IF NOT EXISTS project_lifecycle_claims (
+                        project_id TEXT PRIMARY KEY,
+                        token TEXT NOT NULL,
+                        action TEXT NOT NULL,
+                        expires_at REAL NOT NULL,
+                        paths_json TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS purged_projects (
+                        project_id TEXT PRIMARY KEY,
+                        record_json TEXT NOT NULL,
+                        paths_json TEXT NOT NULL
+                    );
                     """
                 )
                 await db.execute(
                     """
                     INSERT OR IGNORE INTO schema_migrations(version, applied_at)
-                    VALUES (1, ?)
+                    VALUES (1, ?), (2, ?)
                     """,
-                    (_now_iso(),),
+                    (_now_iso(), _now_iso()),
                 )
                 await db.commit()
             finally:
@@ -242,11 +266,21 @@ class SQLiteProjectRegistry:
         self,
         project_id: str,
         status: str,
+        *,
+        lifecycle_token: str | None = None,
     ) -> ProjectRecord | None:
         if not project_id:
             return None
         db = await self._connect()
         try:
+            await db.execute("BEGIN IMMEDIATE")
+            claim = await _fetchone(db, "SELECT * FROM project_lifecycle_claims WHERE project_id = ?", (project_id,))
+            if claim is not None and (
+                claim["token"] != lifecycle_token or claim["action"] != status or claim["expires_at"] <= time.time()
+            ):
+                raise ProjectLifecycleConflict()
+            if lifecycle_token is not None and claim is None:
+                raise ProjectLifecycleConflict()
             await db.execute(
                 """
                 UPDATE projects
@@ -261,21 +295,159 @@ class SQLiteProjectRegistry:
             await db.close()
         return _row_to_record(row) if row else None
 
+    async def get_purged_project(self, project_id: str) -> ProjectRecord | None:
+        db = await self._connect()
+        try:
+            row = await _fetchone(db, "SELECT record_json FROM purged_projects WHERE project_id = ?", (project_id,))
+            return ProjectRecord(**json.loads(row[0])) if row else None
+        finally:
+            await db.close()
+
+    def _sync_registry(self):
+        connection = sqlite3.connect(self._db_path(), timeout=10)
+        connection.row_factory = sqlite3.Row
+        return closing(connection)
+
+    async def claim_lifecycle(self, project_id: str, action: str, paths: list[Path] | None = None) -> str:
+        await self._ensure_schema()
+        return await asyncio.to_thread(self._claim_lifecycle_sync, project_id, action, paths or [])
+
+    def _claim_lifecycle_sync(self, project_id, action, paths) -> str:
+        token = uuid.uuid4().hex
+        with self._sync_registry() as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM purged_projects WHERE project_id = ?", (project_id,)).fetchone():
+                raise ProjectLifecycleConflict("project_already_purged")
+            row = db.execute("SELECT status FROM projects WHERE id = ?", (project_id,)).fetchone()
+            if row is None or (action == "purge" and row["status"] != "deleted"):
+                raise ProjectLifecycleConflict()
+            prior = db.execute("SELECT * FROM project_lifecycle_claims WHERE project_id = ?", (project_id,)).fetchone()
+            if prior is not None and prior["expires_at"] > time.time():
+                raise ProjectLifecycleConflict()
+            planned = [
+                (str(path), str(path.with_name(f".{path.name}.purging-{project_id}-{token}")))
+                for path in paths
+            ]
+            if prior is not None and prior["action"] == "purge":
+                old_paths = self._claimed_paths(prior)
+                if action == "purge":
+                    planned = json.loads(prior["paths_json"])
+                else:
+                    self._restore_claimed_paths(old_paths)
+            db.execute("""
+                INSERT INTO project_lifecycle_claims VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(project_id) DO UPDATE SET
+                    token=excluded.token, action=excluded.action, expires_at=excluded.expires_at,
+                    paths_json=excluded.paths_json
+            """, (project_id, token, action, time.time() + 300, json.dumps(planned)))
+        return token
+
+    @staticmethod
+    def _claimed_paths(row) -> list[tuple[Path, Path]]:
+        return [(Path(original), Path(isolated)) for original, isolated in json.loads(row["paths_json"])]
+
+    @staticmethod
+    def _restore_claimed_paths(paths) -> None:
+        for original, isolated in reversed(paths):
+            if isolated.exists():
+                if original.exists():
+                    raise ProjectLifecycleConflict()
+                extended_windows_path(isolated).replace(extended_windows_path(original))
+
+    @staticmethod
+    def _require_lifecycle(db, project_id, token, action=None):
+        row = db.execute("SELECT * FROM project_lifecycle_claims WHERE project_id = ?", (project_id,)).fetchone()
+        if (row is None or row["token"] != token or row["expires_at"] <= time.time()
+                or (action is not None and row["action"] != action)):
+            raise ProjectLifecycleConflict()
+        return row
+
+    def isolate_purge(self, project_id: str, token: str) -> list[tuple[Path, Path]]:
+        with self._sync_registry() as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            claim = self._require_lifecycle(db, project_id, token, "purge")
+            isolated_paths = []
+            for original, isolated in self._claimed_paths(claim):
+                if original.exists():
+                    if isolated.exists():
+                        raise ProjectLifecycleConflict()
+                    extended_windows_path(original).replace(extended_windows_path(isolated))
+                if isolated.exists():
+                    isolated_paths.append((original, isolated))
+            return isolated_paths
+
+    def run_lifecycle_step(self, project_id, token, operation):
+        with self._sync_registry() as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self._require_lifecycle(db, project_id, token)
+            return operation()
+
+    async def release_lifecycle(self, project_id: str, token: str, *, restore: bool = False) -> None:
+        await asyncio.to_thread(self._release_lifecycle_sync, project_id, token, restore)
+
+    def _release_lifecycle_sync(self, project_id, token, restore) -> None:
+        with self._sync_registry() as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            claim = db.execute("SELECT * FROM project_lifecycle_claims WHERE project_id = ?", (project_id,)).fetchone()
+            if claim is None or claim["token"] != token or claim["expires_at"] <= time.time():
+                return
+            if restore:
+                self._restore_claimed_paths(self._claimed_paths(claim))
+            db.execute("DELETE FROM project_lifecycle_claims WHERE project_id = ? AND token = ?", (project_id, token))
+
+    async def commit_purge(self, project_id: str, token: str) -> ProjectRecord:
+        return await asyncio.to_thread(self._commit_purge_sync, project_id, token)
+
+    def _commit_purge_sync(self, project_id, token) -> ProjectRecord:
+        with self._sync_registry() as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            claim = self._require_lifecycle(db, project_id, token, "purge")
+            row = db.execute("SELECT * FROM projects WHERE id = ? AND status = 'deleted'", (project_id,)).fetchone()
+            if row is None or any(original.exists() for original, _ in self._claimed_paths(claim)):
+                raise ProjectLifecycleConflict()
+            now = _now_iso()
+            record = replace(_row_to_record(row), updated_at=now, purged_at=now)
+            db.execute("INSERT INTO purged_projects VALUES (?, ?, ?)",
+                       (project_id, json.dumps(asdict(record)), claim["paths_json"]))
+            db.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+            db.execute("DELETE FROM project_lifecycle_claims WHERE project_id = ? AND token = ?", (project_id, token))
+        return record
+
+    async def cleanup_purged_project(self, project_id: str) -> None:
+        await asyncio.to_thread(self._cleanup_purged_project_sync, project_id)
+
+    def _cleanup_purged_project_sync(self, project_id) -> None:
+        with self._sync_registry() as db:
+            marker = db.execute("SELECT paths_json FROM purged_projects WHERE project_id = ?", (project_id,)).fetchone()
+            if marker is None:
+                return
+            for _, isolated in self._claimed_paths(marker):
+                try:
+                    shutil.rmtree(extended_windows_path(isolated))
+                except FileNotFoundError:
+                    pass
+            with db:
+                db.execute("UPDATE purged_projects SET paths_json = '[]' WHERE project_id = ?", (project_id,))
+
     async def mark_project_purged(self, project_id: str) -> ProjectRecord | None:
         if not project_id:
             return None
         now = _now_iso()
         db = await self._connect()
         try:
+            await db.execute("BEGIN IMMEDIATE")
+            if await _fetchone(db, "SELECT 1 FROM project_lifecycle_claims WHERE project_id = ?", (project_id,)):
+                raise ProjectLifecycleConflict()
             row = await _fetchone(db, "SELECT * FROM projects WHERE id = ?", (project_id,))
             if row is None:
                 return None
-            record = _row_to_record(row)
+            record = replace(_row_to_record(row), status="deleted", updated_at=now, purged_at=now)
+            await db.execute("INSERT INTO purged_projects VALUES (?, ?, '[]')", (project_id, json.dumps(asdict(record))))
             await db.execute("DELETE FROM projects WHERE id = ?", (project_id,))
             await db.commit()
         finally:
             await db.close()
-        return replace(record, status="deleted", updated_at=now, purged_at=now)
+        return record
 
     async def delete_uncommitted_project(self, project_id: str) -> None:
         if not project_id:

@@ -435,15 +435,34 @@ def ui(
     api(port=port, host=host, reload=reload)
 
 
+@app.command("serve")
 @app.command()
 def api(
-    port: int = typer.Option(8780, "--port", "-p", help="API 服务端口"),
+    port: Optional[int] = typer.Option(None, "--port", "-p", help="API 服务端口"),
     host: Optional[str] = typer.Option(None, "--host", help="API 监听地址"),
     reload: bool = typer.Option(False, "--reload/--no-reload", help="启用 API 热重载"),
 ):
     """启动独立的 2.0 REST API 服务。"""
+    api_host = host if host is not None else os.environ.get("NOVELVIDEO_API_HOST", "127.0.0.1")
+    api_host = api_host.strip()
+    if not api_host or any(char.isspace() or char in "/\\?#@" for char in api_host):
+        raise typer.BadParameter("expected a host name or IP address", param_hint="--host / NOVELVIDEO_API_HOST")
+    if ":" in api_host:
+        import ipaddress
+
+        try:
+            api_host = str(ipaddress.IPv6Address(api_host.removeprefix("[").removesuffix("]")))
+        except ValueError as exc:
+            raise typer.BadParameter("expected an IPv6 address", param_hint="--host / NOVELVIDEO_API_HOST") from exc
+    try:
+        api_port = port if port is not None else int(os.environ.get("NOVELVIDEO_API_PORT", "8780"))
+        if not 1 <= api_port <= 65535:
+            raise ValueError("port is out of range")
+    except ValueError as exc:
+        raise typer.BadParameter("expected a port from 1 to 65535", param_hint="--port / NOVELVIDEO_API_PORT") from exc
     console.print("[bold blue]启动 NovelVideo API[/bold blue]")
-    console.print(f"端口: {port}")
+    display_host = f"[{api_host}]" if ":" in api_host else api_host
+    console.print(f"访问: http://{display_host}:{api_port}/api/v1", markup=False)
 
     try:
         import uvicorn
@@ -452,9 +471,6 @@ def api(
         console.print("[dim]请运行: pip install uvicorn[/dim]")
         raise typer.Exit(1)
 
-    api_host = host or os.environ.get("NOVELVIDEO_API_HOST", "0.0.0.0")
-    api_port = port or int(os.environ.get("NOVELVIDEO_API_PORT", "8780"))
-    console.print(f"[green]访问: http://{api_host}:{api_port}/api/v1[/green]")
     uvicorn.run(
         "novelvideo.api.app:app",
         host=api_host,

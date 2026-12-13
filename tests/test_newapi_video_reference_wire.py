@@ -216,6 +216,7 @@ async def test_zeroshell_yk_uses_native_video_route_with_separate_media(
     async def download(_url: str, _output_path: str) -> bytes:
         return b"video"
 
+    monkeypatch.setenv("NEWAPI_TRUST_ENV", "false")
     monkeypatch.setattr(connector, "DefaultResolver", LocalResolver)
     monkeypatch.setattr(video_module, "_reserve_video_model_call", reserve)
     monkeypatch.setattr(video_module, "_confirm_video_model_call", settle)

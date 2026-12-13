@@ -149,7 +149,9 @@ describe("Canvas 小地图与弹窗输入隔离", () => {
     ], []);
     useCanvasStore.getState().setSelectedNode("v");
     renderCanvas();
-    fireEvent.click(screen.getByRole("button", { name: "storyPublication.publish" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "storyPublication.publish" }, { timeout: 5000 }),
+    );
     const close = await screen.findByRole("button", { name: "storyPublication.close" });
     let target = close;
     if (confirmTakeDown) {

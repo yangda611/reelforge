@@ -157,7 +157,8 @@ describe("organization administration migration tombstone", () => {
 
     expect(missing, missing.join("\n")).toEqual([]);
     expect(loginRoute).toContain('createFileRoute("/login")');
-    expect(loginRoute).toContain("component: LoginCinematicPage");
+    expect(loginRoute).toContain("component: LazyLoginRoutePage");
+    expect(loginRoute).toContain("<LoginCinematicPage />");
     expect(authStore).toContain('fetch("/api/v1/auth/login"');
     expect(authStore).toContain('credentials: "include"');
     expect(routeTree).toContain("/_app/access-unavailable");
@@ -183,7 +184,7 @@ describe("organization administration migration tombstone", () => {
   it("uses ordinary global nginx policy with no invitation exceptions", () => {
     const nginx = source("docker/nginx.conf.template");
 
-    expect(nginx).toContain("access_log /var/log/nginx/access.log combined;");
+    expect(nginx).toContain("access_log /var/log/nginx/access.log reelforge_sanitized;");
     expect(nginx).toContain('add_header Cache-Control "no-cache" always;');
     expect(nginx).toContain('add_header Referrer-Policy "strict-origin-when-cross-origin" always;');
     expect(nginx).not.toContain("$invite_");

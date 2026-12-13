@@ -383,7 +383,6 @@ async def generate_seedance2_prompt_for_panel(
     ).strip()
 
     from novelvideo.s9_storyboard import (
-        S9AssetManifestItem,
         S9SegmentAssetSlot,
         S9SegmentMeta,
         S9SegmentPlan,

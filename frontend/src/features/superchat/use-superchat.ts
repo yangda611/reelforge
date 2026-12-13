@@ -4,6 +4,7 @@ import { localSnapshot, markLocalMessageChanges } from "./message-parts-origin";
 import { createMessagePartsQueue, SnapshotRejectedError } from "./message-parts-queue";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import i18next from "i18next";
+import { supportsApiContractV2 } from "@/lib/runtime-config";
 import type {
   ApprovalDecision,
   ApprovalRequest,
@@ -138,11 +139,21 @@ const MESSAGE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const ACTIVE_TURN_TTL_MS = 60 * 60 * 1000;
 // 点「停止生成」后等服务端终态帧的宽限期。取消在协议上是一个**请求**（codex
 // app-server 的 `turn_interrupt` 同样只回 ack），这一轮什么时候结束只有服务端的
-// 终态帧说得准，所以客户端必须等。服务端自己的打断宽限是
-// `CODEX_INTERRUPT_GRACE_TIMEOUT = 5s`（`chat/backend_sdk.py`），客户端等得比它
-// 短就等于在服务端还在正常收尾的时候把连接掐了，因此在 5s 上再留 3s 余量。
-const ABORT_TERMINAL_GRACE_MS = 8000;
+// The timeout changes the prompt in the composer. The turn stays locked
+// until its terminal frame or the server's targeted turn status arrives.
+const ABORT_TERMINAL_GRACE_MS = 30_000;
 export const abortTerminalGraceMsForTest = () => ABORT_TERMINAL_GRACE_MS;
+
+interface StoppingTurn {
+  turnId: string;
+  connection: number;
+  requestedOn: number;
+  deadline: number;
+  unconfirmed: boolean;
+  contractV2: boolean;
+}
+
+const TERMINAL_CHAT_STATUSES = new Set(["completed", "cancelled", "failed", "interrupted", "stopped", "error"]);
 
 type ActiveTurnSnapshot = {
   turnId: string;
@@ -220,7 +231,11 @@ function messageCacheKey(scopeKey: string): string {
 
 function frameScope(frame: ServerFrame): ChatScope | null {
   const scopedFrame = frame as { scope?: unknown };
-  return isChatScope(scopedFrame.scope) ? scopedFrame.scope : null;
+  if (!isChatScope(scopedFrame.scope)) return null;
+  const scope = scopedFrame.scope;
+  if (scope.kind !== "project") return scope;
+  const aliases = scope as typeof scope & { canvas_id?: string; agent_id?: string };
+  return { ...scope, canvasId: scope.canvasId ?? aliases.canvas_id, agentId: scope.agentId ?? aliases.agent_id };
 }
 
 function frameScopeSessionKey(frame: ServerFrame): string | null {
@@ -2041,6 +2056,7 @@ export function useSuperChat({
   const [deletedIds, setDeletedIds] = useState<Set<string>>(() => new Set());
   const [settings, setSettingsState] = useState<SuperChatSettings>(() => loadSettings());
   const [busy, setBusy] = useState(() => Boolean(initialScopeSnapshot.activeTurnId));
+  const [stopStatus, setStopStatus] = useState<"stopping" | "unconfirmed" | null>(null);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(initialScopeSnapshot.activeTurnId);
   const streamTextRef = useRef("");
   const activeThoughtPartByTurnRef = useRef<Map<string, string>>(new Map());
@@ -2051,11 +2067,16 @@ export function useSuperChat({
   const pendingClientTurnIdRef = useRef<string | null>(null);
   const recentlyCompletedTurnIdRef = useRef<string | null>(null);
   const cancelledTurnIdsRef = useRef<Set<string>>(new Set());
+  const stoppingByScopeRef = useRef(new Map<string, StoppingTurn>());
+  const completedTurnKeysRef = useRef(new Set<string>());
+  const turnConnectionRef = useRef<number | null>(null);
+  const turnAfterCompletionRef = useRef<string | null>(null);
   const runtimePartSeqByIdRef = useRef<Map<string, number>>(new Map());
   const runtimePartSeqCounterRef = useRef(0);
   const pendingSkillStudioDraftChunksRef = useRef<Map<string, PendingSkillStudioDraftChunks>>(new Map());
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectRef = useRef<number | null>(null);
+  const reconnectAttemptsRef = useRef(0);
   const abortGraceRef = useRef<number | null>(null);
   const closedRef = useRef(false);
   const authRejectedRef = useRef(false);
@@ -2084,7 +2105,9 @@ export function useSuperChat({
   }, []);
 
   const requestHistory = useCallback(() => {
-    sendFrame({ type: "scope.set", scope: desiredScopeRef.current });
+    const scope = desiredScopeRef.current;
+    const stop = stoppingByScopeRef.current.get(scopeSessionKey(scope));
+    sendFrame({ type: "scope.set", scope, ...(stop ? { turn_id: stop.turnId } : {}) });
   }, [sendFrame]);
 
   const [recoveringBusyScope, setRecoveringBusyScope] = useState(false);
@@ -2098,7 +2121,11 @@ export function useSuperChat({
 
   const markTurnActive = useCallback((turnId: string | null) => {
     if (!turnId) return;
+    if (activeTurnIdRef.current !== turnId) {
+      turnAfterCompletionRef.current = recentlyCompletedTurnIdRef.current ? turnId : null;
+    }
     activeTurnIdRef.current = turnId;
+    turnConnectionRef.current = connectionIdRef.current;
     setActiveTurnId(turnId);
     recentlyCompletedTurnIdRef.current = null;
     saveActiveTurn(scopeKey, turnId);
@@ -2106,9 +2133,19 @@ export function useSuperChat({
   }, [scopeKey]);
 
   const markTurnInactive = useCallback((turnId?: string | null) => {
+    const active = activeTurnIdRef.current ?? pendingClientTurnIdRef.current;
+    if (active && turnId && active !== turnId) return;
+    if (turnId) {
+      completedTurnKeysRef.current.add(`${scopeKey}:${turnId}`);
+      if (completedTurnKeysRef.current.size > 100) {
+        const oldest = completedTurnKeysRef.current.values().next().value;
+        if (oldest) completedTurnKeysRef.current.delete(oldest);
+      }
+    }
     clearActiveTurn(scopeKey, turnId);
     streamTextRef.current = "";
     activeTurnIdRef.current = null;
+    turnConnectionRef.current = null;
     setActiveTurnId(null);
     pendingClientTurnIdRef.current = null;
     recentlyCompletedTurnIdRef.current = turnId ?? null;
@@ -2324,7 +2361,53 @@ export function useSuperChat({
     }
   }, []);
 
+  const watchStop = useCallback((key: string, stop: StoppingTurn) => {
+    clearAbortGrace();
+    if (stop.unconfirmed) return;
+    const generation = stop.connection;
+    abortGraceRef.current = window.setTimeout(() => {
+      if (stoppingByScopeRef.current.get(key) !== stop ||
+          scopeSessionKey(desiredScopeRef.current) !== key ||
+          connectionIdRef.current !== generation) return;
+      abortGraceRef.current = null;
+      stop.unconfirmed = true;
+      setStopStatus("unconfirmed");
+      requestHistory();
+    }, Math.max(0, stop.deadline - Date.now()));
+  }, [clearAbortGrace, requestHistory]);
+
+  const finishStop = useCallback((stop: StoppingTurn) => {
+    if (stoppingByScopeRef.current.get(scopeKey) !== stop) return;
+    stoppingByScopeRef.current.delete(scopeKey);
+    cancelledTurnIdsRef.current.delete(stop.turnId);
+    clearAbortGrace();
+    setStopStatus(null);
+    markTurnInactive(stop.turnId);
+  }, [clearAbortGrace, markTurnInactive, scopeKey]);
+
   const handleFrame = useCallback((frame: ServerFrame) => {
+    const scoped = frameScope(frame);
+    const matchingScope = !scoped || scopeMatches(scoped, desiredScopeRef.current);
+    const identity = frame as { turn_id?: string; business_turn_id?: string };
+    const eventTurn = identity.business_turn_id ?? identity.turn_id;
+    const stop = stoppingByScopeRef.current.get(scopeKey);
+    const activeTurn = activeTurnIdRef.current ?? pendingClientTurnIdRef.current;
+    const matchesStop = stop && matchingScope && (!stop.contractV2 || scoped !== null) && eventTurn === stop.turnId &&
+      stop.connection === connectionIdRef.current && activeTurn === stop.turnId;
+    if (matchingScope && eventTurn && frame.type !== "scope.changed" &&
+        completedTurnKeysRef.current.has(`${scopeKey}:${eventTurn}`) &&
+        frame.type !== "assistant.message") return;
+    if (stop && matchingScope && stop.connection === connectionIdRef.current) {
+      if (matchesStop && (frame.type === "chat.done" ||
+          (frame.type === "agent.turn.completed" &&
+            (TERMINAL_CHAT_STATUSES.has(String(frame.disposition ?? "")) || TERMINAL_CHAT_STATUSES.has(String(frame.status ?? "")))))) {
+        finishStop(stop);
+        requestHistory();
+        return;
+      }
+      if (frame.type !== "scope.changed" && frame.type !== "assistant.message" &&
+          !(frame.type === "error" && frame.message === "unauthorized")) return;
+    }
     const placeRuntimePart = (turnId: string, part: ChatMessagePart) => {
       const existingSeq = runtimePartSeqByIdRef.current.get(part.id);
       const seq = existingSeq ?? runtimePartSeqCounterRef.current + 1;
@@ -2343,7 +2426,7 @@ export function useSuperChat({
         }
         return;
       }
-      markTurnActive(turnId);
+      if (!activeTurnIdRef.current || activeTurnIdRef.current === turnId) markTurnActive(turnId);
       upsertAssistantMessagePart({ turnId }, orderedPart);
     };
     const thoughtTurnKey = (turnId: string) => `${frameScopeSessionKey(frame) ?? scopeKey}:${turnId}`;
@@ -2368,11 +2451,12 @@ export function useSuperChat({
 
     switch (frame.type) {
       case "scope.changed": {
+        const frameScope = scoped ?? undefined;
+        if (!scopeMatches(frameScope, desiredScopeRef.current)) break;
         setConnected(true);
         setConnecting(false);
         setError(null);
-        const frameScope = isChatScope(frame.scope) ? frame.scope : undefined;
-        if (!scopeMatches(frameScope, desiredScopeRef.current)) break;
+        reconnectAttemptsRef.current = 0;
         const liveOnConnection = (turnId: string | null | undefined) =>
           Boolean(turnId && liveTurnIdsRef.current.has(turnId));
         setRecoveringBusyScope(frame.busy === true && !liveOnConnection(activeTurnIdRef.current));
@@ -2394,11 +2478,25 @@ export function useSuperChat({
           return merged;
         });
         const activeTurnId = activeTurnIdRef.current;
+        const target = frame.turn_status && typeof frame.turn_status === "object"
+          ? frame.turn_status as { turn_id?: string; status?: string } : null;
+        if (stop) {
+          const reportedStatus = target?.status ?? (typeof frame.turn_status === "string" ? frame.turn_status : null);
+          const sameConnection = stop.connection === connectionIdRef.current;
+          const terminal = (target?.turn_id ?? frame.turn_id) === stop.turnId &&
+            TERMINAL_CHAT_STATUSES.has(reportedStatus ?? "");
+          const legacyReconciliation = !stop.contractV2 && stop.requestedOn !== stop.connection && frame.busy === false;
+          if (sameConnection && (terminal || legacyReconciliation)) finishStop(stop);
+          else setBusy(true);
+          break;
+        }
         // A partial reply makes the turn look settled to currentTurnIsLive; a turn still
         // streaming on this connection stays active while the server reports busy.
         if (
           shouldKeepActiveTurnAfterScopeSync(frame.busy, activeTurnId, currentMessages)
           || (frame.busy === true && liveOnConnection(activeTurnId))
+          || (activeTurnId != null && turnAfterCompletionRef.current === activeTurnId &&
+            !liveOnConnection(activeTurnId) && target?.turn_id !== activeTurnId)
         ) {
           setBusy(true);
         } else if (activeTurnId) {
@@ -2477,7 +2575,7 @@ export function useSuperChat({
         ) {
           break;
         }
-        activeTurnIdRef.current = pendingClientTurnIdRef.current
+        activeTurnIdRef.current = pendingClientTurnIdRef.current ?? activeTurnIdRef.current
           ?? (typeof frame.turn_id === "string" && frame.turn_id.trim() ? frame.turn_id : activeTurnIdRef.current);
         if (activeTurnIdRef.current) {
           markTurnActive(activeTurnIdRef.current);
@@ -2841,13 +2939,10 @@ export function useSuperChat({
           if (remoteScopeKey) clearActiveTurn(remoteScopeKey, turnId);
           break;
         }
-        if (
-          typeof frame.turn_id === "string"
-          && cancelledTurnIdsRef.current.has(frame.turn_id)
-        ) {
-          cancelledTurnIdsRef.current.delete(frame.turn_id);
-          clearAbortGrace();
-          markTurnInactive(frame.turn_id);
+        const currentTurn = activeTurnIdRef.current ?? pendingClientTurnIdRef.current;
+        if (!currentTurn || (completedTurnId && completedTurnId !== currentTurn) ||
+            (!completedTurnId && (recentlyCompletedTurnIdRef.current || !liveTurnIdsRef.current.has(currentTurn)))) {
+          if (!completedTurnId && currentTurn) requestHistory();
           break;
         }
         if (completedTurnId) {
@@ -2894,6 +2989,9 @@ export function useSuperChat({
         break;
       case "error":
         {
+          if (frame.message !== "unauthorized" && (!matchingScope ||
+            (eventTurn != null && eventTurn !== activeTurn) ||
+            (eventTurn == null && activeTurn != null && turnConnectionRef.current !== connectionIdRef.current))) break;
           const errorMessage = typeof frame.message === "string" && frame.message.trim()
             ? frame.message.trim()
             : "Unknown chat error";
@@ -2922,7 +3020,7 @@ export function useSuperChat({
           closedRef.current = true;
           wsRef.current?.close();
         }
-        markTurnInactive(activeTurnIdRef.current ?? pendingClientTurnIdRef.current);
+        if (frame.message !== "unauthorized" && eventTurn && eventTurn === activeTurn) markTurnInactive(eventTurn);
         setConnecting(false);
         break;
         }
@@ -2937,9 +3035,9 @@ export function useSuperChat({
       setRecoveringBusyScope(false);
     }
   }, [
-    clearAbortGrace,
     clearRuntimeMissingState,
     finalizeStream,
+    finishStop,
     markTurnActive,
     markTurnInactive,
     noteRuntimeMissing,
@@ -2959,6 +3057,12 @@ export function useSuperChat({
     const connectionId = connectionIdRef.current + 1;
     connectionIdRef.current = connectionId;
     liveTurnIdsRef.current = new Set();
+    const currentScopeKey = scopeSessionKey(desiredScopeRef.current);
+    const stop = stoppingByScopeRef.current.get(currentScopeKey);
+    if (stop) {
+      stop.connection = connectionId;
+      watchStop(currentScopeKey, stop);
+    }
     setConnecting(true);
     setError(null);
     if (reconnectRef.current) window.clearTimeout(reconnectRef.current);
@@ -2977,7 +3081,7 @@ export function useSuperChat({
     ws.onopen = () => {
       if (connectionIdRef.current !== connectionId || wsRef.current !== ws) return;
       superchatDebug("open");
-      sendFrame({ type: "scope.set", scope: desiredScopeRef.current });
+      requestHistory();
     };
     ws.onmessage = (event) => {
       if (connectionIdRef.current !== connectionId || wsRef.current !== ws) return;
@@ -3019,10 +3123,11 @@ export function useSuperChat({
         && event.code !== 1008
       ) {
         setConnecting(true);
-        reconnectRef.current = window.setTimeout(connect, 1200);
+        const delay = Math.min(15_000, 1_200 * 2 ** reconnectAttemptsRef.current++);
+        reconnectRef.current = window.setTimeout(connect, delay);
       }
     };
-  }, [sendFrame]);
+  }, [requestHistory, watchStop]);
 
   const disconnect = useCallback(() => {
     closedRef.current = true;
@@ -3059,22 +3164,32 @@ export function useSuperChat({
     streamTextRef.current = "";
     pendingClientTurnIdRef.current = null;
     recentlyCompletedTurnIdRef.current = null;
+    turnAfterCompletionRef.current = null;
     setStreamText("");
     const cachedMessages = loadCachedMessages(scopeKey);
     setHistoryMessages(cachedMessages);
     messagesRef.current = cachedMessages;
     const activeTurn = loadPendingActiveTurn(scopeKey, cachedMessages);
     activeTurnIdRef.current = activeTurn?.turnId ?? null;
-    setActiveTurnId(activeTurn?.turnId ?? null);
-    setBusy(Boolean(activeTurn));
-  }, [desiredScope, scopeKey]);
+    turnConnectionRef.current = null;
+    const stop = stoppingByScopeRef.current.get(scopeKey);
+    if (stop) activeTurnIdRef.current = stop.turnId;
+    setActiveTurnId(activeTurnIdRef.current);
+    setBusy(Boolean(activeTurnIdRef.current));
+    setStopStatus(stop ? (stop.unconfirmed ? "unconfirmed" : "stopping") : null);
+    if (stop) {
+      stop.connection = connectionIdRef.current;
+      watchStop(scopeKey, stop);
+    }
+    else clearAbortGrace();
+  }, [clearAbortGrace, desiredScope, scopeKey, watchStop]);
 
   useEffect(() => {
     if (wsRef.current?.readyState !== WebSocket.OPEN) return;
     setConnecting(true);
     setHistoryReady(false);
-    sendFrame({ type: "scope.set", scope: desiredScope });
-  }, [desiredScope, sendFrame]);
+    requestHistory();
+  }, [desiredScope, requestHistory]);
 
   // Sweep stale/legacy message caches once on mount so abandoned conversations
   // don't accumulate and eventually exhaust the localStorage quota.
@@ -3128,7 +3243,8 @@ export function useSuperChat({
 
   const send = useCallback((text: string, attachments: ChatAttachment[] = [], transportText?: string) => {
     const trimmed = text.trim();
-    if (!trimmed || !connected) return false;
+    if (!trimmed || !connected || wsRef.current?.readyState !== WebSocket.OPEN ||
+        stoppingByScopeRef.current.has(scopeSessionKey(desiredScope))) return false;
     const outboundText = transportText?.trim() || trimmed;
     const turnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     pendingClientTurnIdRef.current = turnId;
@@ -3242,8 +3358,29 @@ export function useSuperChat({
   }, [sendFrame]);
 
   const abort = useCallback(() => {
+    const scope = desiredScopeRef.current;
+    const key = scopeSessionKey(scope);
     const turnId = activeTurnIdRef.current ?? pendingClientTurnIdRef.current;
-    if (turnId) {
+    if (!turnId) {
+      requestHistory();
+      return;
+    }
+    const previous = stoppingByScopeRef.current.get(key);
+    if (previous && !previous.unconfirmed) return;
+    const contractV2 = supportsApiContractV2("chat_cancel");
+    const stop: StoppingTurn = {
+      turnId,
+      connection: connectionIdRef.current,
+      requestedOn: connectionIdRef.current,
+      deadline: Date.now() + ABORT_TERMINAL_GRACE_MS,
+      unconfirmed: false,
+      contractV2,
+    };
+    stoppingByScopeRef.current.set(key, stop);
+    setStopStatus("stopping");
+    setBusy(true);
+    watchStop(key, stop);
+    if (!previous) {
       cancelledTurnIdsRef.current.add(turnId);
       const pendingClarifications = pendingAssistantClarificationEventsForTurn(
         messagesRef.current,
@@ -3280,32 +3417,16 @@ export function useSuperChat({
           }).catch(() => undefined);
         }
       }
-      void api.post("api/v1/chat/cancel", {
-        json: {
-          scope: desiredScopeRef.current,
-          turn_id: turnId,
-        },
-      }).catch(() => undefined);
     }
-    markTurnInactive(turnId);
-    // 刻意不在这里关连接。服务端在几十毫秒内就会把
-    // `agent.turn.completed disposition=cancelled` + `chat.done` 发到**这条**连接上，
-    // 立刻 close 会让这两帧打进一个已经关掉的 socket——后端
-    // `_send_json_best_effort` 把发送失败整个吞掉，于是终态对任何客户端都不可观测，
-    // 界面只能靠重连后的历史反推。留着连接让这一轮按正常终态收尾。
-    const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    clearAbortGrace();
-    abortGraceRef.current = window.setTimeout(() => {
-      abortGraceRef.current = null;
-      const current = wsRef.current;
-      if (current && current.readyState === WebSocket.OPEN) {
-        // 兜底自救：服务端一直不给终态帧就关掉，`onclose` 会重连，再用
-        // `scope.changed` 带回的历史对账。
-        current.close(4000, "client abort");
-      }
-    }, ABORT_TERMINAL_GRACE_MS);
-  }, [clearAbortGrace, markTurnInactive]);
+    void api.post("api/v1/chat/cancel", {
+      ...(contractV2 ? { searchParams: { contract: 2 } } : {}),
+      json: { scope, turn_id: turnId },
+    }).then(() => {
+      if (stoppingByScopeRef.current.get(key) === stop && scopeSessionKey(desiredScopeRef.current) === key) requestHistory();
+    }, () => {
+      if (stoppingByScopeRef.current.get(key) === stop && scopeSessionKey(desiredScopeRef.current) === key) requestHistory();
+    });
+  }, [requestHistory, setMessages, watchStop]);
 
   const resolveApproval = useCallback((approval: ApprovalRequest, decision: ApprovalDecision) => {
     if (approval.kind !== "agent" || approval.requestId === undefined) {
@@ -3421,6 +3542,7 @@ export function useSuperChat({
     ),
     activeTurnId,
     busy,
+    stopStatus,
     connected,
     connecting,
     error,

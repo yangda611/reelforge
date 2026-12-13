@@ -82,5 +82,10 @@ async def web_fetch_route(
     try:
         page = await fetch_page(body.url, max_chars=body.max_chars)
     except WebFetchError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+    except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - map unexpected upstream/parse failures cleanly
+        logger.warning("web fetch failed: %s", type(exc).__name__)
+        raise HTTPException(502, "网页读取失败：上游响应异常") from exc
     return {"ok": True, "data": page.as_dict()}

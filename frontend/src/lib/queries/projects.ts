@@ -87,9 +87,10 @@ type SummaryPayload = {
 };
 
 function toSummary(p: SummaryPayload): ProjectSummary {
-  const id = p.id ?? p.project_id;
-  if (!id) {
-    throw new Error(`Project summary missing project_id: ${p.name}`);
+  const id = p?.id ?? p?.project_id;
+  if (typeof id !== "string" || !id || typeof p.name !== "string" ||
+      !["active", "archived", "deleted"].includes(p.status)) {
+    throw new Error("Invalid project summary");
   }
   return {
     id,
@@ -108,40 +109,33 @@ function toSummary(p: SummaryPayload): ProjectSummary {
   };
 }
 
-export function useAllProjectSummaries(): {
-  data: ProjectSummary[] | undefined;
-  isLoading: boolean;
-} {
-  const query = useQuery({
+export function useAllProjectSummaries() {
+  return useQuery({
     queryKey: queryKeys.projectSummaries(),
-    queryFn: ({ signal }) =>
-      api
+    queryFn: async ({ signal }) => {
+      const response = await api
         .get("api/v1/projects/summaries", {
           searchParams: { status: "all" },
           signal,
         })
-        .json<OkResponse<SummaryPayload[]>>(),
+        .json<OkResponse<SummaryPayload[]>>();
+      if (response?.ok !== true || !Array.isArray(response.data)) {
+        throw new Error("Invalid project summaries response");
+      }
+      return response.data.map(toSummary);
+    },
     staleTime: PROJECT_SUMMARIES_STALE_TIME_MS,
   });
 
-  const data = useMemo(
-    () => query.data?.data.map(toSummary),
-    [query.data],
-  );
-
-  return { data, isLoading: query.isLoading };
 }
 
-export function useProjectSummaries(status: ProjectStatus): {
-  data: ProjectSummary[] | undefined;
-  isLoading: boolean;
-} {
+export function useProjectSummaries(status: ProjectStatus) {
   const all = useAllProjectSummaries();
   const data = useMemo(
     () => all.data?.filter((p) => p.status === status),
     [all.data, status],
   );
-  return { data, isLoading: all.isLoading };
+  return { data, isLoading: all.isLoading, isFetching: all.isFetching, error: all.error, refetch: all.refetch };
 }
 
 export function useProjectCounts(): Record<ProjectStatus, number> {

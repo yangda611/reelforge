@@ -387,10 +387,16 @@ describe('AssetBoard 详情工具条（第一批装配）', () => {
     fireEvent.click(screen.getByRole('button', { name: '上传图' }));
 
     fireEvent.click(within(detailPanel()).getByRole('button', { name: '全景' }));
-    expect(scene360ImageMock).toHaveBeenCalledWith('img-up', '/static/up.png', {
-      displayName: '360°全景图',
-      aspectRatio: '2:1',
-    });
+    expect(scene360ImageMock).toHaveBeenCalledWith(
+      'img-up',
+      '/static/up.png',
+      expect.objectContaining({
+        displayName: '360°全景图',
+        aspectRatio: '2:1',
+        model: expect.any(String),
+        imageSize: expect.any(String),
+      }),
+    );
     expect(within(detailPanel()).getByRole('button', { name: '全景' })).toBeDisabled();
 
     // 切到另一张图：busy 登记表按 nodeId 记，B 不该继承 A 的 busy 态。

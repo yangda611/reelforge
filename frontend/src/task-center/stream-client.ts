@@ -2,11 +2,18 @@
 // Copyright (c) 2026 ClaymoreLab
 import type { TaskState, StreamHealth } from "./types";
 import { SESSION_EXPIRED_EVENT } from "@/lib/session-expiry";
+import { taskVersion, type TaskDeletion, type TaskSnapshot } from "./task-feed";
 
 export interface StreamClientOptions {
   streamPath: string;
   onEvent: (task: TaskState, source: "live" | "snapshot") => void;
-  onDelete: (taskKey: string) => void;
+  onDelete: (taskKey: string, deletion?: TaskDeletion) => void;
+  onSnapshot?: (snapshot: TaskSnapshot, resetCursor: boolean) => void;
+  onOpened?: () => void;
+  onAuthRevoked?: () => void;
+  contractV2?: boolean;
+  after?: () => string | undefined;
+  searchParams?: URLSearchParams;
   onHealth: (h: StreamHealth) => void;
   /** Fires when FSM enters `connected` after a reconnect — provider uses this to rehydrate via GET /tasks. */
   onReconnected?: () => void;
@@ -33,6 +40,7 @@ export interface StreamClientOptions {
   pollingRetryMs?: number;
   snapshotQueryParam?: boolean;
   maxInitialFailures?: number;
+  retryInitialFailures?: boolean;
 }
 
 const DEFAULT_BACKOFF = [1000, 2000, 4000, 8000, 16000, 30000];
@@ -65,6 +73,7 @@ export function createStreamClient(opts: StreamClientOptions): StreamClient {
   let sessionExpiredHandler: (() => void) | null = null;
   let visibilityHandler: (() => void) | null = null;
   let sessionCheckInFlight = false;
+  let lastEventVersion: bigint | null = null;
 
   const backoffs = opts.backoffMs ?? DEFAULT_BACKOFF;
   const watchdogMs = opts.watchdogMs ?? DEFAULT_WATCHDOG_MS;
@@ -206,37 +215,84 @@ export function createStreamClient(opts: StreamClientOptions): StreamClient {
     // EventSource connection when `withCredentials: true`. Same-origin
     // requests would send cookies without the flag, but the dev Vite proxy
     // makes this technically cross-port, so be explicit.
-    const params = new URLSearchParams();
-    if (useSnapshotParam) params.set("snapshot", "false");
+    const params = new URLSearchParams(opts.searchParams);
+    if (opts.contractV2) {
+      params.set("contract", "2");
+      const snapshot = taskVersion(opts.after?.());
+      const after = snapshot !== null && (lastEventVersion === null || snapshot > lastEventVersion)
+        ? snapshot : lastEventVersion;
+      if (after !== null) params.set("after", after.toString());
+    } else if (useSnapshotParam) params.set("snapshot", "false");
     const qs = params.toString();
     const url = qs ? `${opts.streamPath}?${qs}` : opts.streamPath;
     const source = new EventSource(url, { withCredentials: true });
     es = source;
     const isCurrentSource = () => !closed && !isHidden() && es === source;
+    let opened = false;
+    const notifyOpened = () => {
+      if (opened) return;
+      opened = true;
+      opts.onOpened?.();
+    };
+    const recordEvent = (event: MessageEvent, version: unknown) => {
+      if (!opts.contractV2) return;
+      const candidate = taskVersion(event.lastEventId) ?? taskVersion(version);
+      if (candidate !== null && (lastEventVersion === null || candidate > lastEventVersion)) lastEventVersion = candidate;
+    };
+    source.addEventListener("open", () => {
+      if (isCurrentSource()) notifyOpened();
+    });
     source.addEventListener("task_updated", (e) => {
       if (!isCurrentSource()) return;
       try {
         const task = JSON.parse((e as MessageEvent).data) as TaskState;
         opts.onEvent(task, pendingSnapshotWindow ? "snapshot" : "live");
+        recordEvent(e as MessageEvent, task.version);
       } catch (err) {
         console.error("[stream-client] task_updated parse failed", err);
       }
       handleStreamHealthy();
+      notifyOpened();
     });
     source.addEventListener("deleted", (e) => {
       if (!isCurrentSource()) return;
       try {
-        const payload = JSON.parse((e as MessageEvent).data) as { task_key: string };
-        opts.onDelete(payload.task_key);
+        const payload = JSON.parse((e as MessageEvent).data) as TaskDeletion;
+        if (opts.contractV2) opts.onDelete(payload.task_key, payload);
+        else opts.onDelete(payload.task_key);
+        recordEvent(e as MessageEvent, payload.version);
       } catch (err) {
         console.error("[stream-client] deleted parse failed", err);
       }
       handleStreamHealthy();
+      notifyOpened();
+    });
+    source.addEventListener("snapshot", (e) => {
+      if (!opts.contractV2 || !isCurrentSource()) return;
+      try {
+        const snapshot = JSON.parse((e as MessageEvent).data) as TaskSnapshot;
+        const version = taskVersion(snapshot.snapshot_version);
+        if (!Array.isArray(snapshot.tasks) || version === null) return;
+        const requestedAfter = taskVersion(params.get("after"));
+        opts.onSnapshot?.(snapshot, requestedAfter !== null && version < requestedAfter);
+        lastEventVersion = version;
+        pendingSnapshotWindow = false;
+        handleStreamHealthy();
+        notifyOpened();
+      } catch {
+        // A reconnect or the next GET will restore an authoritative snapshot.
+      }
+    });
+    source.addEventListener("auth_revoked", () => {
+      if (!isCurrentSource()) return;
+      stopForSessionLoss();
+      opts.onAuthRevoked?.();
     });
     source.addEventListener("heartbeat", () => {
       if (!isCurrentSource()) return;
       pendingSnapshotWindow = false;
       handleStreamHealthy();
+      notifyOpened();
     });
     source.onerror = () => {
       if (!isCurrentSource()) return;
@@ -277,6 +333,7 @@ export function createStreamClient(opts: StreamClientOptions): StreamClient {
       }
       opts.onHealth("failed");
       opts.onUnrecoverable?.();
+      if (opts.retryInitialFailures) checkSessionThenReconnect();
       return;
     }
 
@@ -305,12 +362,7 @@ export function createStreamClient(opts: StreamClientOptions): StreamClient {
       // fetch), so close it explicitly here; otherwise it would linger and
       // 401 against the new region cookie between abort and reload.
       if (typeof window !== "undefined" && !regionSwitchHandler) {
-        regionSwitchHandler = () => {
-          if (es) {
-            es.close();
-            es = null;
-          }
-        };
+        regionSwitchHandler = stopForSessionLoss;
         window.addEventListener("region-switch", regionSwitchHandler);
       }
       if (typeof window !== "undefined" && !sessionExpiredHandler) {

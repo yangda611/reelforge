@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
@@ -25,7 +25,13 @@ import {
 } from "@/components/ui/tooltip";
 import { CreditBalanceBadge } from "@/components/layout/credit-balance-badge";
 import { BrandLockup } from "@/components/layout/brand-lockup";
-import { SettingsDialog, type SettingsPage } from "@/components/settings/settings-dialog";
+import type { SettingsPage } from "@/components/settings/settings-dialog";
+
+const SettingsDialog = lazy(() =>
+  import("@/components/settings/settings-dialog").then((mod) => ({
+    default: mod.SettingsDialog,
+  })),
+);
 import {
   OPEN_SETTINGS_DIALOG_EVENT,
   openSettingsDialog,
@@ -398,20 +404,24 @@ export function Header({ ambientBackground = false }: { ambientBackground?: bool
         onClose={() => setPhoneBindingOpen(false)}
         onBound={() => { void accountSecurity.refetch(); }}
       /> : null}
-      <SettingsDialog
-        open={settingsOpen}
-        initialPage={settingsInitialPage}
-        onOpenChange={(open) => {
-          setSettingsOpen(open);
-          if (!open) setSettingsInitialPage(undefined);
-        }}
-        account={{
-          avatarInitial,
-          displayName,
-          passwordConfigured,
-          onPasswordChanged: showLogout ? handlePasswordChanged : undefined,
-        }}
-      />
+      {settingsOpen ? (
+        <Suspense fallback={null}>
+          <SettingsDialog
+            open={settingsOpen}
+            initialPage={settingsInitialPage}
+            onOpenChange={(open) => {
+              setSettingsOpen(open);
+              if (!open) setSettingsInitialPage(undefined);
+            }}
+            account={{
+              avatarInitial,
+              displayName,
+              passwordConfigured,
+              onPasswordChanged: showLogout ? handlePasswordChanged : undefined,
+            }}
+          />
+        </Suspense>
+      ) : null}
       {settingsWarningBubble
         ? createPortal(
             <div

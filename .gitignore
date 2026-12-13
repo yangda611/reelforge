@@ -2,9 +2,25 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .DS_Store
-.env
-.env1
+# Local environment files and credential-bearing variants.
+.env*
+*.env
+*.env.*
+!/.env.example
+!/frontend/.env.example
+!/frontend/.env.ce
 /.venv/
+/.cache/
+/.ruff_cache/
+/.agents/
+/.codex/
+/.docker/
+/.kube/
+/.aws/
+/.ssh/
+/.gnupg/
+# This local editor setting controls Python terminal dotenv loading.
+/.vscode/settings.json
 /.playwright-mcp
 /.nicegui
 /output
@@ -19,16 +35,31 @@ jr_error.log
 /data/
 /rag_storage/
 /inputs/
+/backups/
+/credentials/
+/private/
+/secrets/
 /*.log
 /*.mp3
 /*.zip
+/*.tar
+/*.tar.gz
+/*.tgz
+/*.db
+/*.sqlite*
+/.netrc
+/.npmrc
+/.pypirc
+/*.key
+/*.pem
+/*.p12
+/*.pfx
 
 # 本地参考资料（嵌入的第三方仓库，不跟踪）
 /awesome-nano-banana-pro-prompts/
 /awesome-nanobanana-pro/
 
 # Deploy secrets
-deploy/compose/windows/novelvideo.env
 deploy/compose/windows/users.json
 
 # Claude Code
@@ -42,7 +73,6 @@ node_modules/
 frontend/.tanstack/
 /.pnpm-store/
 /docs/issues
-scripts/incident_drills/.drill.local.env
 .obsidian/
 .superdesign
 

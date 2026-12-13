@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import sqlite3
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import Iterator
 from pathlib import Path
@@ -29,6 +30,7 @@ try:
     import fcntl
 except ImportError:  # pragma: no cover - production images are Linux
     fcntl = None
+    import msvcrt
 
 
 _SCHEMA_MARKER_SQL = """
@@ -52,8 +54,23 @@ def _acquire_schema_lock(db_path: str | Path) -> IO[str]:
     lock_path = schema_lock_path(db_path)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     handle = lock_path.open("a+", encoding="utf-8")
-    if fcntl is not None:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    try:
+        if fcntl is not None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        else:
+            deadline = time.monotonic() + 10
+            handle.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as exc:
+                    if exc.errno not in (13, 36) or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.05)
+    except BaseException:
+        handle.close()
+        raise
     return handle
 
 
@@ -61,6 +78,9 @@ def _release_schema_lock(handle: IO[str]) -> None:
     try:
         if fcntl is not None:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        else:
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
     finally:
         handle.close()
 
@@ -193,15 +213,16 @@ def ensure_sqlite_schema(
         probe = sqlite3.connect(path, timeout=10, check_same_thread=False)
         try:
             configure_sqlite_connection(probe, set_journal_mode=False)
-            if schema_component_is_current(
+            probe_ready = schema_component_is_current(
                 probe, component, version
-            ) and _journal_is_wal(probe):
-                _mark_component_process_ready(
-                    path, component, version, expected_identity=probe_identity
-                )
-                return
+            ) and _journal_is_wal(probe)
         finally:
             probe.close()
+        if probe_ready:
+            _mark_component_process_ready(
+                path, component, version, expected_identity=probe_identity
+            )
+            return
 
     with sqlite_schema_lock(path):
         connection_identity = _database_identity(path, component, version)
@@ -214,8 +235,8 @@ def ensure_sqlite_schema(
                 initialize(conn)
                 mark_schema_component(conn, component, version)
                 conn.commit()
-            _mark_component_process_ready(
-                path, component, version, expected_identity=connection_identity
-            )
         finally:
             conn.close()
+    _mark_component_process_ready(
+        path, component, version, expected_identity=connection_identity
+    )

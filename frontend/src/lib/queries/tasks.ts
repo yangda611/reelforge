@@ -8,8 +8,8 @@ import { api } from "@/lib/api";
 import { p } from "@/lib/api-path";
 import { queryKeys } from "@/lib/query-keys";
 import { useTaskCenterStore } from "@/task-center/store";
+import { hasManagedProjectTaskReader, readProjectTaskSnapshot, refreshManagedProjectTasks } from "@/task-center/task-transport";
 import type { OkResponse } from "@/types/api";
-import type { Task } from "@/types/task";
 
 interface UseTasksFilter {
   /** Route project id. Legacy task.project may still contain the display/path name. */
@@ -30,20 +30,16 @@ export interface CancelTaskResult {
 export function useTasks(filter?: UseTasksFilter) {
   const project = filter?.project;
   const taskCenterProjectId = useTaskCenterStore((s) => s.projectId);
-  const streamHealth = useTaskCenterStore((s) => s.streamHealth);
   const taskCenterOwnsProject =
-    !!project &&
-    taskCenterProjectId === project &&
-    (streamHealth === "connected" || streamHealth === "polling");
+    !!project && taskCenterProjectId === project;
 
   return useQuery({
     queryKey: queryKeys.tasks(project),
     queryFn: ({ signal }) => {
-      if (!project) return Promise.resolve({ ok: true as const, data: [] });
-      return api
-        .get(p`api/v1/projects/${project}/tasks`, { signal })
-        .json<OkResponse<Task[]>>();
+      if (!project) return Promise.resolve({ ok: true as const, data: [], snapshot_version: undefined });
+      return refreshManagedProjectTasks(project) ?? readProjectTaskSnapshot(project, signal);
     },
+    enabled: !(taskCenterOwnsProject && hasManagedProjectTaskReader(project)),
     // Task state is live operational data, not ordinary page data. Never
     // inherit the app-wide 30s freshness window: entering a task-aware page
     // (notably 虾料 during ingest) must reconcile against the server now.
@@ -152,6 +148,7 @@ export function useCancelTask() {
     },
     onSuccess: (_data, variables) => {
       qc.invalidateQueries({ queryKey: queryKeys.tasks(variables.project) });
+      void refreshManagedProjectTasks(variables.project)?.catch(() => undefined);
     },
   });
 }
@@ -163,6 +160,7 @@ export function useClearCompleted(project: string) {
       api.delete(p`api/v1/projects/${project}/tasks/completed`).json<OkResponse<unknown>>(),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.tasks(project) });
+      void refreshManagedProjectTasks(project)?.catch(() => undefined);
     },
   });
 }
@@ -184,6 +182,7 @@ export function useDeleteTask() {
         .json<OkResponse<unknown>>(),
     onSuccess: (_data, variables) => {
       qc.invalidateQueries({ queryKey: queryKeys.tasks(variables.project) });
+      void refreshManagedProjectTasks(variables.project)?.catch(() => undefined);
     },
   });
 }

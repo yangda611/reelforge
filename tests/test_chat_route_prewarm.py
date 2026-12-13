@@ -1151,7 +1151,9 @@ def test_legacy_bridge_filter_uses_raw_message_kind_ttl(tmp_path) -> None:
         {
             "key": key,
             "kind": "canvas_context",
-            "created_at": time.time() - 46,
+            "created_at": time.time()
+            - canvas_command_bridge.BRIDGE_PENDING_TTL_SECONDS["canvas_context"]
+            - 1,
             "requests": [{"type": "get_selected_nodes"}],
             "envelope": {
                 "schema_version": "canvas_context_request.v1",

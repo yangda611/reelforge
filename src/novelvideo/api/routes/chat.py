@@ -17,7 +17,8 @@ import uuid
 from dataclasses import replace
 from typing import Any, Iterator
 
-from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Body, Depends, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
 from pydantic import AliasChoices, BaseModel, Field
 
 from novelvideo.api.auth import (
@@ -31,6 +32,7 @@ from novelvideo.api.auth import (
 from novelvideo.api.deps import list_user_projects
 from novelvideo.api.egress_binding import request_egress_scope
 from novelvideo.chat import service as chat_service
+from novelvideo.chat import turn_status
 from novelvideo.chat.backend_sdk import CodexThreadBusyError
 from novelvideo.chat.execution_context import AgentExecutionContext
 from novelvideo.chat.hermes_egress import EgressBoundaryError
@@ -169,60 +171,65 @@ class CancelChatTurnRequest(BaseModel):
 @router.post("/chat/cancel")
 async def cancel_chat_turn(
     user: dict = Depends(get_api_user),
-    payload: CancelChatTurnRequest | None = None,
-) -> dict[str, Any]:
-    """Best-effort cancellation for the active agent turn.
-
-    The WebSocket receive loop is blocked while a Hermes prompt is streaming,
-    so a separate HTTP endpoint gives the frontend an out-of-band stop signal.
-    Hermes closes its user worker; Codex interrupts the active App Server turn
-    without stopping the shared home-node runtime.
-    """
-    username = str(user["username"])
+    payload: Any = Body(None),
+    contract: int = 1,
+):
+    """Accept cancellation for the authenticated user's exact business turn."""
+    legacy = {"ok": True, "data": {"cancelled": False}}
     try:
-        backend_name = chat_service.get_chat_backend_name()
-    except Exception:
-        return {"ok": True, "data": {"cancelled": False}}
-    codex_target: tuple[str, str] | None = None
-    if backend_name == "codex":
-        if payload is None or payload.scope is None:
-            raise HTTPException(status_code=400, detail="scope is required")
-        business_turn_id = str(payload.turn_id or "").strip()
-        if not business_turn_id:
-            raise HTTPException(status_code=400, detail="turn_id is required")
+        body = CancelChatTurnRequest.model_validate(payload)
+        turn_id = (body.turn_id or "").strip()
+        if body.scope is None or not turn_id or len(turn_id) > 200:
+            raise ValueError("scope and turn_id are required")
+        scope = _scope_from_model(body.scope)
+        if scope.kind not in {"home", "project", "freezone"}:
+            raise ValueError("unsupported turn scope")
+    except ValueError:
+        if contract == 2:
+            raise HTTPException(400, detail={"code": "chat_cancel_invalid_target"}) from None
         try:
-            scope = _scope_from_model(payload.scope)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        _enforce_agent_chat_scope(user, scope, require_write=True)
-        if scope.kind in {"project", "freezone"}:
-            await _project_context_for_scope(user, scope)
-        agent_profile = (
-            _freezone_agent_profile(scope) if _is_freezone_scope(scope) else "main"
-        )
-        codex_target = (
-            chat_service._codex_scope_key(
-                str(scope.id or ""),
-                agent_profile=agent_profile,
-                canvas_id=scope.canvas_id,
-            ),
-            business_turn_id,
-        )
+            codex = chat_service.get_chat_backend_name() == "codex"
+        except Exception:
+            codex = False
+        if codex:
+            raise HTTPException(400, detail="scope and turn_id are required") from None
+        return legacy
+    _enforce_agent_chat_scope(user, scope, require_write=True)
     try:
-        if backend_name == "codex":
-            assert codex_target is not None
-            cancelled = await chat_service.interrupt_active_codex_turn(
-                username, codex_target[0], codex_target[1]
-            )
-        else:
-            from novelvideo.chat.hermes_pool import pool as hermes_pool
-
-            cancelled = await hermes_pool.close_user(username)
-    except Exception:
-        cancelled = False
-    # A missing worker does not imply a missing lease owner: /clear and a
-    # turn that is still settling can both hold a lease without a live worker.
-    return {"ok": True, "data": {"cancelled": cancelled}}
+        canonical, principal = await _chat_turn_identity(user, scope)
+    except HTTPException as exc:
+        if contract == 2 and exc.status_code == 404:
+            raise HTTPException(404, detail={"code": "chat_turn_not_found"}) from None
+        raise
+    outcome = turn_status.cancel(principal, canonical, turn_id)
+    if contract != 2:
+        if outcome == "not_found":
+            # Legacy Codex workers also identify their active business turn in
+            # the runtime record. Hermes cancellation requires a live turn.
+            try:
+                if chat_service.get_chat_backend_name() == "codex":
+                    scope_key = chat_service._codex_scope_key(
+                        str(scope.id or ""),
+                        agent_profile=_freezone_agent_profile(scope) if _is_freezone_scope(scope) else "main",
+                        canvas_id=scope.canvas_id,
+                    )
+                    if await chat_service.interrupt_active_codex_turn(str(user["username"]), scope_key, turn_id):
+                        outcome = "accepted"
+            except Exception:
+                logger.debug("Legacy scoped Codex cancellation unavailable", exc_info=True)
+        return {"ok": True, "data": {"cancelled": outcome == "accepted"}}
+    if outcome == "accepted":
+        return JSONResponse({
+            "ok": True, "data": {
+                "accepted": True, "scope": canonical.to_dict(), "turn_id": turn_id, "status": "cancelling",
+            },
+        }, status_code=202)
+    status, code = {
+        "not_found": (404, "chat_turn_not_found"),
+        "terminal": (409, "chat_turn_already_terminal"),
+        "unavailable": (503, "chat_cancel_unavailable"),
+    }[outcome]
+    raise HTTPException(status, detail={"code": code})
 
 
 # The CE API has one worker process. Fence the portions of a WebSocket turn
@@ -388,6 +395,7 @@ class ChatMessageIn(BaseModel):
 class ScopeSetIn(BaseModel):
     type: str
     scope: ChatScopePayload
+    turn_id: str | None = None
 
 
 class ChatUiEventIn(BaseModel):
@@ -2170,7 +2178,7 @@ async def _close_ws_unauthorized(websocket: WebSocket) -> None:
 
 
 def _scope_from_model(model: ChatScopePayload | None) -> ChatScope:
-    return ChatScope.from_payload(model.model_dump() if model else None)
+    return ChatScope.from_payload(model.model_dump(exclude_none=True) if model else None)
 
 
 def _should_prewarm_on_ws_connect(scope: ChatScope) -> bool:
@@ -2415,6 +2423,7 @@ async def _send_scope_changed(
     user: dict[str, Any],
     username: str,
     scope: ChatScope,
+    turn_id: str | None = None,
 ) -> ChatScope | None:
     try:
         project_ctx = await _project_context_for_scope(user, scope)
@@ -2434,6 +2443,11 @@ async def _send_scope_changed(
             "type": "scope.changed",
             "scope": scope.to_dict(),
             "history": await _history(username, scope, project_ctx=project_ctx),
+            "turn_status": turn_status.lookup(
+                str(user.get("user_id") or user.get("id") or username),
+                _canonical_chat_scope(scope, project_ctx),
+                turn_id,
+            ),
             "busy": chat_service.chat_run_lock_is_active(
                 username,
                 _chat_run_lock_project_for_scope(
@@ -2452,6 +2466,13 @@ async def _send_json_best_effort(
     payload: dict[str, Any],
     send_lock: asyncio.Lock | None = None,
 ) -> bool:
+    live = turn_status.current_turn.get()
+    if live is not None and payload.get("turn_id") == live.turn_id:
+        if payload.get("type") == "chat.done":
+            live.done = payload
+            return True
+        if payload.get("type") == "error":
+            live.error_code = str(payload.get("code") or "chat_turn_failed")
     try:
         if send_lock is None:
             await websocket.send_json(payload)
@@ -2503,6 +2524,7 @@ async def _interrupt_agent_on_disconnect(
     project: str,
     agent_profile: str,
     runtime_ids: dict[str, str | None],
+    exact_turn: bool = False,
 ) -> None:
     await disconnected.wait()
     # A socket can disappear while the runtime is still starting. Give the
@@ -2511,7 +2533,7 @@ async def _interrupt_agent_on_disconnect(
     for _attempt in range(100):
         thread_id = str(runtime_ids.get("thread_id") or "").strip()
         turn_id = str(runtime_ids.get("turn_id") or "").strip()
-        if thread_id and (runtime_backend == "hermes" or turn_id):
+        if thread_id and (turn_id or (runtime_backend == "hermes" and not exact_turn)):
             break
         await asyncio.sleep(0.05)
     else:
@@ -2520,11 +2542,12 @@ async def _interrupt_agent_on_disconnect(
         if runtime_backend == "hermes":
             from novelvideo.chat.hermes_pool import pool as hermes_pool
 
-            await hermes_pool.close_user_thread(
-                username,
-                agent_profile,
-                thread_id,
-            )
+            if exact_turn:
+                await hermes_pool.close_user_thread(
+                    username, agent_profile, thread_id, expected_turn_id=turn_id,
+                )
+            else:
+                await hermes_pool.close_user_thread(username, agent_profile, thread_id)
         else:
             await chat_service.interrupt_chat_turn(
                 username,
@@ -2535,6 +2558,78 @@ async def _interrupt_agent_on_disconnect(
             )
     except Exception:
         logger.warning("failed to interrupt disconnected chat turn", exc_info=True)
+
+
+def _bind_turn_interrupt(**runtime) -> None:
+    live = turn_status.current_turn.get()
+    if live is None:
+        return
+
+    async def interrupt() -> None:
+        ready = asyncio.Event()
+        ready.set()
+        await _interrupt_agent_on_disconnect(ready, exact_turn=True, **runtime)
+
+    live.interrupt = interrupt
+
+
+def _canonical_chat_scope(scope: ChatScope, project_ctx: ProjectContext | None) -> ChatScope:
+    return replace(scope, id=getattr(project_ctx, "project_id", scope.id), state_dir=None)
+
+
+async def _chat_turn_identity(user: dict, scope: ChatScope) -> tuple[ChatScope, str]:
+    ctx = await _project_context_for_scope(user, scope)
+    principal = str(user.get("user_id") or user.get("id") or user["username"])
+    return _canonical_chat_scope(scope, ctx), principal
+
+
+async def _run_live_chat_turn(websocket, user, scope, turn_id, execute) -> None:
+    canonical, principal = await _chat_turn_identity(user, scope)
+    live = turn_status.start(principal, canonical, turn_id)
+    if live is None:
+        await _send_json_best_effort(websocket, {
+            "type": "chat.busy", "turn_id": turn_id, "scope": canonical.to_dict(),
+            "message": "This turn ID is already in use",
+        })
+        return
+
+    async def run() -> None:
+        token = turn_status.current_turn.set(live)
+        try:
+            await execute()
+        finally:
+            turn_status.current_turn.reset(token)
+
+    worker = asyncio.create_task(run())
+    turn_status.attach(live, worker)
+    re_raised = False
+    try:
+        await worker
+        state = turn_status.finish(live, "failed" if live.error_code else "completed")
+    except asyncio.CancelledError:
+        state = turn_status.finish(live, "cancelled")
+        if asyncio.current_task().cancelling():
+            raise
+    except Exception as exc:
+        billing_error = find_billing_error(exc)
+        error_code = (
+            getattr(billing_error, "error_code", None)
+            if billing_error is not None
+            else _chat_error_code(exc)
+        )
+        state = turn_status.finish(live, "failed", error_code)
+        if state["status"] == "cancelled":
+            return
+        re_raised = True
+        raise
+    finally:
+        if not re_raised:
+            state = turn_status.lookup(principal, canonical, turn_id)
+            if state and state["status"] in {"completed", "failed", "cancelled"}:
+                done = live.done if state["status"] == "completed" else {}
+                await _send_json_best_effort(websocket, {
+                    **(done or {}), "type": "chat.done", "scope": canonical.to_dict(), **state,
+                })
 
 
 async def _sync_running_agent_scope(username: str, scope: ChatScope) -> None:
@@ -3475,6 +3570,13 @@ async def _stream_project_turn(
             runtime_ids=runtime_ids,
         )
     )
+    _bind_turn_interrupt(
+        runtime_backend=runtime_backend,
+        username=username,
+        project=project,
+        agent_profile=agent_profile,
+        runtime_ids=runtime_ids,
+    )
     bridge_result_receive_task = asyncio.create_task(
         _receive_bridge_results_during_turn(
             websocket=websocket, user=user, username=username
@@ -3839,6 +3941,13 @@ async def _stream_home_turn_codex(
             runtime_ids=runtime_ids,
         )
     )
+    _bind_turn_interrupt(
+        runtime_backend="codex",
+        username=username,
+        project="",
+        agent_profile="main",
+        runtime_ids=runtime_ids,
+    )
     done_sent = False
     assistant_sent_text = ""
 
@@ -4139,6 +4248,13 @@ async def _stream_home_turn(
             runtime_ids=runtime_ids,
         )
     )
+    _bind_turn_interrupt(
+        runtime_backend="hermes",
+        username=username,
+        project="",
+        agent_profile="main",
+        runtime_ids=runtime_ids,
+    )
     done_sent = False
 
     async def persist_partial_reply() -> dict[str, Any] | None:
@@ -4263,7 +4379,7 @@ async def _stream_home_turn(
                         "thread_id": str(event.thread_id or "").strip() or None,
                         "turn_id": str(event.turn_id or "").strip() or turn_id,
                         "status": event.status,
-                        "disposition": event.disposition,
+                        "disposition": getattr(event, "disposition", None),
                         "error": event.error,
                     },
                     send_lock,
@@ -4535,7 +4651,7 @@ async def chat_ws(websocket: WebSocket) -> None:
                     await _close_ws_unauthorized(websocket)
                     return
                 current_scope = await _send_scope_changed(
-                    websocket, user, username, requested_scope
+                    websocket, user, username, requested_scope, msg.turn_id
                 )
                 if current_scope is None:
                     return
@@ -4653,46 +4769,48 @@ async def chat_ws(websocket: WebSocket) -> None:
 
             with contextlib.ExitStack() as operations:
                 try:
-                    if chat_service.configured_chat_backend() == "hermes" and is_ce_effective():
-                        operations.enter_context(
-                            _ce_hermes_conversation_guard(username, scope)
-                        )
-                    await _require_ai_assistant_access(user=user, scope=scope)
-                    if scope.kind in {"project", "freezone"}:
-                        await _stream_project_turn(
-                            websocket=websocket,
-                            user=user,
-                            username=username,
-                            scope=scope,
-                            text=text,
-                            attachments=msg.attachments,
-                            turn_id=turn_id,
-                            user_text=user_text,
-                            surface=("freezone" if _is_freezone_scope(scope) else None),
-                            surface_context=(
-                                msg.context if _is_freezone_scope(scope) else None
-                            ),
-                            store_scope=scope if _is_freezone_scope(scope) else None,
-                        )
-                    elif scope.kind == "home":
-                        await _stream_home_turn(
-                            websocket=websocket,
-                            user=user,
-                            username=username,
-                            scope=scope,
-                            text=text,
-                            attachments=msg.attachments,
-                            turn_id=turn_id,
-                        )
-                    else:
-                        await _send_json_best_effort(
-                            websocket,
-                            {
-                                "type": "error",
-                                "turn_id": turn_id,
-                                "message": f"scope not implemented: {scope.kind}",
-                            },
-                        )
+                    async def execute_turn():
+                        if chat_service.configured_chat_backend() == "hermes" and is_ce_effective():
+                            operations.enter_context(
+                                _ce_hermes_conversation_guard(username, scope)
+                            )
+                        await _require_ai_assistant_access(user=user, scope=scope)
+                        if scope.kind in {"project", "freezone"}:
+                            await _stream_project_turn(
+                                websocket=websocket,
+                                user=user,
+                                username=username,
+                                scope=scope,
+                                text=text,
+                                attachments=msg.attachments,
+                                turn_id=turn_id,
+                                user_text=user_text,
+                                surface=("freezone" if _is_freezone_scope(scope) else None),
+                                surface_context=(
+                                    msg.context if _is_freezone_scope(scope) else None
+                                ),
+                                store_scope=scope if _is_freezone_scope(scope) else None,
+                            )
+                        elif scope.kind == "home":
+                            await _stream_home_turn(
+                                websocket=websocket,
+                                user=user,
+                                username=username,
+                                scope=scope,
+                                text=text,
+                                attachments=msg.attachments,
+                                turn_id=turn_id,
+                            )
+                        else:
+                            await _send_json_best_effort(
+                                websocket,
+                                {
+                                    "type": "error",
+                                    "turn_id": turn_id,
+                                    "message": f"scope not implemented: {scope.kind}",
+                                },
+                            )
+                    await _run_live_chat_turn(websocket, user, scope, turn_id, execute_turn)
                 except Exception as exc:  # noqa: BLE001
                     busy_message = _chat_turn_busy_message(exc)
                     message = busy_message or str(exc)

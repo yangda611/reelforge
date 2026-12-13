@@ -27,6 +27,7 @@ from novelvideo.api.schemas import (
     ScriptGenerateRequest,
     ScriptSaveRequest,
 )
+from novelvideo.i18n_message import lmsg, message_text
 from novelvideo.models import sync_beat_asset_refs
 from novelvideo.ports import get_task_backend, get_usage_meter
 from novelvideo.skills.cinematic_storyboard_skill import (
@@ -220,12 +221,17 @@ async def batch_generate_seedance2_prompts(
         target_beats.append(beat_num)
 
     if not target_beats:
+        skip_msg = lmsg(
+            "episode.workbench.batch.allPromptsReady",
+            "所有分镜已有完整视频提示词，无需重新生成",
+        )
         return {
             "ok": True,
             "task_type": "seedance2_prompt_batch",
             "skipped": True,
             "target_beats": [],
-            "message": "所有分镜已有完整视频提示词，无需重新生成",
+            "message": message_text(skip_msg),
+            "message_code": skip_msg.code,
         }
 
     if ctx is not None:
@@ -247,6 +253,12 @@ async def batch_generate_seedance2_prompts(
                 "output_dir": resolved.output_dir,
             },
         )
+        queued_msg = lmsg(
+            "episode.workbench.batch.promptsQueued",
+            f"第 {episode_num} 集 {len(target_beats)} 个分镜提示词生成任务已进入队列",
+            episode=episode_num,
+            count=len(target_beats),
+        )
         return {
             "ok": True,
             "task_type": "seedance2_prompt_batch",
@@ -257,7 +269,9 @@ async def batch_generate_seedance2_prompts(
             "target_beats": target_beats,
             "backend": queued.backend,
             "queue": queued.queue,
-            "message": f"第 {episode_num} 集 {len(target_beats)} 个分镜提示词生成任务已进入队列",
+            "message": message_text(queued_msg),
+            "message_code": queued_msg.code,
+            "message_params": dict(queued_msg.params or {}),
         }
 
     return {"ok": False, "error": "批量更新视频提示词需要 project context"}

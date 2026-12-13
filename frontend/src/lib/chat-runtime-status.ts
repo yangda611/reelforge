@@ -13,7 +13,7 @@
 const RUNTIME_MISSING_STORAGE_KEY = "reelforge:chat-runtime-missing";
 
 /** 后端返回的「本地助手运行时不可用」文案（见 src/novelvideo/api/routes/chat.py）。 */
-export const RUNTIME_MISSING_BACKEND_MESSAGE = "本地助手运行时不可用";
+export const RUNTIME_MISSING_BACKEND_MESSAGE = "本地助手运行时不可用"; // i18n-exempt
 
 export function isRuntimeMissingText(text: string | null | undefined): boolean {
   if (!text) return false;
@@ -71,7 +71,7 @@ export function translateRuntimeMissingMessageText(text: string): string {
   }
   // 只有「本地助手运行时不可用」没有后半句时，也把整句换掉，避免半句误导残留。
   return text.replace(
-    /本地助手运行时不可用[^。\n]*。?/g,
+    /本地助手运行时不可用[^。\n]*。?/g, // i18n-exempt
     CORRECTED_RUNTIME_SENTENCE,
   );
 }

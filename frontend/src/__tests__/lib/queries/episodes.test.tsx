@@ -528,9 +528,8 @@ describe("episode detail queries", () => {
     expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: queryKeys.episodes("demo"),
     });
-    expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: queryKeys.episodeDetail("demo", 1),
-    });
+    expect(queryClient.getQueryData(queryKeys.episodeDetail("demo", 1)))
+      .toMatchObject({ ok: true, data: { beat_source_text: "新分镜源文本" } });
     expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: queryKeys.script("demo", 1),
     });

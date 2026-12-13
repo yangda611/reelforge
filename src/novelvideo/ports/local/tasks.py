@@ -31,8 +31,12 @@ from novelvideo.task_backend.limits import (
 )
 from novelvideo.task_backend.queues import QUEUE_KINDS, normalize_queue_kind
 from novelvideo.task_backend.run_core import run_project_task_core_sync
-from novelvideo.task_backend.subprocesses import kill_task_processes
+from novelvideo.task_backend.subprocesses import (
+    kill_all_tracked_processes,
+    kill_task_processes,
+)
 from novelvideo.task_state import ACTIVE_PROJECT_TASK_STATUSES, get_task_manager
+from novelvideo.i18n_message import lmsg
 
 logger = logging.getLogger(__name__)
 
@@ -65,13 +69,16 @@ class _InlineLane:
     queued: deque[_InlineLaneJob] = field(default_factory=deque)
     active: int = 0
     last_started_project_id: str | None = None
+    executor_shutdown: bool = False
 
 
 class InlineTaskBackend:
     def __init__(self, *, producer=None, consumer=None) -> None:
         self._producer = producer
         self._consumer = consumer
+        self._accepting_tasks = True
         self._background_tasks: set[asyncio.Task] = set()
+        self._active_jobs: dict[asyncio.Task, _InlineLaneJob] = {}
         self._lanes: dict[str, _InlineLane] = {
             lane: _InlineLane(
                 name=lane,
@@ -83,6 +90,78 @@ class InlineTaskBackend:
                 ),
             )
             for lane in sorted(QUEUE_KINDS)
+        }
+
+    def accept_tasks(self) -> None:
+        """Re-enable task acceptance and lazily rebuild executors after a shutdown."""
+        self._accepting_tasks = True
+        for lane in self._lanes.values():
+            if lane.executor_shutdown:
+                lane.executor = ThreadPoolExecutor(
+                    max_workers=lane.concurrency,
+                    thread_name_prefix=f"inline-{lane.name}",
+                )
+                lane.executor_shutdown = False
+
+    async def shutdown(self, *, drain_timeout_seconds: float = 10.0) -> dict[str, int]:
+        """Stop accepting new jobs, drain in-flight tasks up to timeout, then cancel and reap."""
+        self._accepting_tasks = False
+        cancelled_queued = 0
+        for lane in self._lanes.values():
+            while lane.queued:
+                job = lane.queued.popleft()
+                cancelled_queued += 1
+                job.manager.fail_task_for_project(
+                    job.ctx,
+                    str(job.envelope.get("task_type") or ""),
+                    int(job.envelope.get("episode") or 0),
+                    beat_num=job.envelope.get("beat_num"),
+                    scope=job.envelope.get("scope"),
+                    error="Inline worker stopped during shutdown",
+                    expected_task_id=job.run_task_id,
+                    metadata={"error_code": "TASK_WORKER_STOPPED"},
+                    lease_generation=job.metadata.get("lease_generation"),
+                )
+
+        pending = list(self._background_tasks)
+        drained = 0
+        cancelled_active = 0
+        if pending:
+            timeout = max(0.0, float(drain_timeout_seconds))
+            done, still_running = await asyncio.wait(pending, timeout=timeout)
+            drained = len(done)
+            if still_running:
+                cancel_store = get_cancellation_store()
+                for task in still_running:
+                    job = self._active_jobs.get(task)
+                    if job is not None:
+                        await cancel_store.request_cancel(
+                            project_id=job.project_id,
+                            task_type=str(job.envelope.get("task_type") or ""),
+                            episode=int(job.envelope.get("episode") or 0),
+                            task_id=job.run_task_id,
+                            beat_num=job.envelope.get("beat_num"),
+                            scope=job.envelope.get("scope"),
+                        )
+                        await asyncio.get_running_loop().run_in_executor(
+                            None, kill_task_processes, job.run_task_id
+                        )
+                    task.cancel()
+                    cancelled_active += 1
+                await asyncio.wait(still_running, timeout=2.0)
+
+        reaped_processes = await asyncio.get_running_loop().run_in_executor(
+            None, kill_all_tracked_processes
+        )
+        for lane in self._lanes.values():
+            if not lane.executor_shutdown:
+                lane.executor.shutdown(wait=False, cancel_futures=True)
+                lane.executor_shutdown = True
+        return {
+            "cancelled_queued": cancelled_queued,
+            "drained": drained,
+            "cancelled_active": cancelled_active,
+            "reaped_processes": reaped_processes,
         }
 
     async def enqueue_project_task(
@@ -97,6 +176,8 @@ class InlineTaskBackend:
         scope: str | None = None,
         payload: dict[str, Any] | None = None,
     ) -> QueuedTask:
+        if not self._accepting_tasks:
+            raise RuntimeError("Inline task backend is shutting down")
         require_project_home_node(ctx, operation="enqueue project task")
         manager = get_task_manager()
         payload = payload or {}
@@ -118,9 +199,10 @@ class InlineTaskBackend:
             episode,
             beat_num=beat_num,
             scope=scope,
-            metadata={},
+            metadata=metadata,
             queue_kind=lane_name,
             project_lane_limit=project_lane_limit,
+            inline_delivery=(product_surface, payload),
         )
         if not reserved and state.status in ACTIVE_PROJECT_TASK_STATUSES:
             existing_metadata = state.metadata or {}
@@ -131,6 +213,13 @@ class InlineTaskBackend:
                 celery_id=None,
             )
 
+        return await self._deliver_reserved(ctx, manager, state, product_surface, payload)
+
+    async def _deliver_reserved(self, ctx, manager, state, product_surface, payload):
+        metadata = {**(state.metadata or {}), "product_surface": product_surface}
+        task_type, episode, scope, beat_num = state.task_type, state.episode, state.scope, state.beat_num
+        lane_name = state.queue_kind
+        generation = int(metadata["lease_generation"])
         envelope = {
             "project_id": ctx.project_id,
             "requester_user_id": ctx.requester_user_id,
@@ -158,6 +247,9 @@ class InlineTaskBackend:
                         "payload": payload,
                     },
                 )
+            except asyncio.CancelledError:
+                manager.release_inline_delivery(ctx, state.task_id, generation)
+                raise
             except AuthzError as exc:
                 authz_failure = exc
                 signed = None
@@ -183,33 +275,68 @@ class InlineTaskBackend:
                     ),
                     metadata={"error_code": safe_code},
                     expected_task_id=state.task_id,
+                    lease_generation=generation,
                 )
                 if authz_failure is not None:
                     raise detach_authz_error(authz_failure) from None
                 raise InvalidTaskEnvelope from None
             envelope["task_envelope_v2"] = signed.to_dict()
-        self._submit_lane_job(
-            _InlineLaneJob(
-                envelope=envelope,
-                ctx=ctx,
-                manager=manager,
-                run_task_id=state.task_id,
-                metadata=metadata,
+        try:
+            self._submit_lane_job(
+                _InlineLaneJob(
+                    envelope=envelope,
+                    ctx=ctx,
+                    manager=manager,
+                    run_task_id=state.task_id,
+                    metadata=metadata,
+                )
             )
-        )
-        manager.update_progress_for_project(
+        except BaseException:
+            manager.fail_task_for_project(
+                ctx, task_type, episode, beat_num=beat_num, scope=scope,
+                error="Inline task could not be scheduled",
+                metadata={"error_code": "TASK_DELIVERY_FAILED"},
+                expected_task_id=state.task_id,
+                lease_generation=generation,
+            )
+            raise
+        manager.mark_task_enqueued_for_project(
             ctx,
             task_type,
             episode,
             beat_num=beat_num,
             scope=scope,
-            progress=0.0,
-            current_task="任务已进入队列",
             metadata=metadata,
-            status="queued",
             expected_task_id=state.task_id,
+            lease_generation=generation,
         )
         return QueuedTask(task_state=state, backend="inline")
+
+    async def recover_pending(self) -> None:
+        from novelvideo.ports import get_project_registry
+        from novelvideo.project_context import resolve_project_context
+
+        registry = get_project_registry()
+        while True:
+            try:
+                projects = await registry.list_accessible_projects([("user", "local")])
+                manager = get_task_manager()
+                for project in projects:
+                    if project.status != "active":
+                        continue
+                    ctx = await resolve_project_context(
+                        user={"id": "local", "username": project.owner_username},
+                        project_id=project.id, required_role="editor",
+                    )
+                    deliveries = await asyncio.to_thread(manager.recover_inline_deliveries, ctx)
+                    for state, surface, payload in deliveries:
+                        try:
+                            await self._deliver_reserved(ctx, manager, state, surface, payload)
+                        except Exception:
+                            logger.warning("Inline delivery reconciliation failed for task %s", state.task_id, exc_info=True)
+            except Exception:
+                logger.warning("Inline delivery reconciliation scan failed", exc_info=True)
+            await asyncio.sleep(15)
 
     def lane_snapshot(self) -> dict[str, dict[str, int]]:
         return {
@@ -236,6 +363,7 @@ class InlineTaskBackend:
                 error=f"{lane.name} lane queue is full",
                 metadata=job.metadata,
                 expected_task_id=job.run_task_id,
+                lease_generation=job.metadata.get("lease_generation"),
             )
             raise GlobalLaneQueueLimitExceeded(
                 project_id=job.project_id,
@@ -250,10 +378,9 @@ class InlineTaskBackend:
         lane.last_started_project_id = job.project_id
         task = asyncio.create_task(self._run_inline(lane, job))
         self._background_tasks.add(task)
+        self._active_jobs[task] = job
         task.add_done_callback(
-            lambda done, lane_name=lane.name: self._on_background_task_done(
-                done, lane_name
-            )
+            lambda done: self._on_background_task_done(done, lane.name, job)
         )
 
     def _pop_next_lane_job(self, lane: _InlineLane) -> _InlineLaneJob | None:
@@ -325,6 +452,7 @@ class InlineTaskBackend:
                 error=str(consumer_failure),
                 metadata={"error_code": consumer_failure.code},
                 expected_task_id=job.run_task_id,
+                lease_generation=job.metadata.get("lease_generation"),
             )
             return
 
@@ -341,24 +469,27 @@ class InlineTaskBackend:
             ),
         )
 
-    def _on_background_task_done(self, task: asyncio.Task, lane_name: str) -> None:
+    def _on_background_task_done(self, task: asyncio.Task, lane_name: str, job: _InlineLaneJob) -> None:
         self._background_tasks.discard(task)
+        self._active_jobs.pop(task, None)
         lane = self._lanes[lane_name]
         lane.active = max(lane.active - 1, 0)
-        if task.cancelled():
-            self._drain_lane(lane_name)
-            return
+        exc = None if task.cancelled() else task.exception()
         try:
-            exc = task.exception()
-        except Exception:
-            logger.exception("Inline project task background runner failed")
-            return
-        if exc is not None:
-            logger.error(
-                "Inline project task background runner failed",
-                exc_info=(type(exc), exc, exc.__traceback__),
-            )
-        self._drain_lane(lane_name)
+            if exc is not None:
+                logger.error("Inline project task background runner failed",
+                             exc_info=(type(exc), exc, exc.__traceback__))
+            if exc is not None or task.cancelled():
+                job.manager.fail_task_for_project(
+                    job.ctx, str(job.envelope["task_type"]), int(job.envelope.get("episode") or 0),
+                    beat_num=job.envelope.get("beat_num"), scope=job.envelope.get("scope"),
+                    error="Inline worker stopped", expected_task_id=job.run_task_id,
+                    metadata={"error_code": "TASK_WORKER_STOPPED"},
+                    lease_generation=job.metadata.get("lease_generation"),
+                )
+        finally:
+            if self._accepting_tasks:
+                self._drain_lane(lane_name)
 
     async def cancel_project_task(
         self,
@@ -369,6 +500,13 @@ class InlineTaskBackend:
         acknowledge_no_refund: bool = False,
     ) -> dict:
         del force, acknowledge_no_refund
+        won = get_task_manager().update_progress_for_project(
+            ctx, task_state.task_type, task_state.episode, beat_num=task_state.beat_num,
+            scope=task_state.scope, current_task=lmsg("tasks.progress.cancelled", "任务已取消"),
+            status="cancelled", expected_task_id=task_state.task_id,
+        )
+        if not won:
+            return {"ok": False, "error": "Task is already terminal or was replaced", "status": task_state.status}
         await get_cancellation_store().request_cancel(
             project_id=ctx.project_id,
             task_type=task_state.task_type,
@@ -378,17 +516,6 @@ class InlineTaskBackend:
             scope=task_state.scope,
         )
         self._remove_queued_task(task_state.task_id)
-        get_task_manager().update_progress_for_project(
-            ctx,
-            task_state.task_type,
-            task_state.episode,
-            beat_num=task_state.beat_num,
-            scope=task_state.scope,
-            progress=task_state.progress,
-            current_task="任务已取消",
-            status="cancelled",
-            expected_task_id=task_state.task_id,
-        )
         # taskkill/killpg 是阻塞调用(Windows 上可达秒级),不得占事件循环
         await asyncio.get_running_loop().run_in_executor(
             None, kill_task_processes, task_state.task_id
@@ -450,7 +577,7 @@ class InMemoryCancellationStore:
             expires_at = self._keys.get(key)
             if expires_at is None:
                 return False
-            if expires_at < time.time():
+            if expires_at <= time.time():
                 self._keys.pop(key, None)
                 return False
             return True

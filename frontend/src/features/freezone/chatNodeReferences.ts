@@ -1149,7 +1149,7 @@ function buildCanvasCommandCatalog(canvasId: string): Record<string, unknown> {
       optional: [],
       field_notes: {
         node_ids:
-          "必须先读取当前画布节点并填写实际节点 id；不能为空。删除全部节点时逐个列出可删除节点，不能用空数组代替清空画布。",
+          "Must read current canvas nodes first and pass actual node IDs; cannot be empty. When deleting all nodes, list each deletable node ID explicitly instead of passing an empty array to clear the canvas.",
       },
       example: { type: "delete_nodes", node_ids: ["node_a", "node_b"] },
     },
@@ -1159,7 +1159,7 @@ function buildCanvasCommandCatalog(canvasId: string): Record<string, unknown> {
       required: ["type"],
       optional: [],
       description:
-        "清空当前画布中的普通节点和连接。必须走审批；不要把‘清空画布’转换为空的 delete_nodes。主线投影/系统管理节点会保留并明确报告。",
+        "Clear all regular nodes and edges on the current canvas. Requires approval; never convert a clear-canvas request into an empty delete_nodes call. Mainline projection and system-managed nodes are preserved and explicitly reported.",
       example: { type: "clear_canvas" },
     },
     {

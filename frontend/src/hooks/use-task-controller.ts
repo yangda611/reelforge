@@ -16,6 +16,8 @@ import {
   type TaskStreamState,
 } from "@/components/episode/task-controller-provider";
 import { useTaskStream } from "@/hooks/use-task-stream";
+import { supportsApiContractV2 } from "@/lib/runtime-config";
+import { invalidateTaskResult } from "@/task-center/task-effects";
 import { useCancelTask, useTasks } from "@/lib/queries/tasks";
 import { mergeTaskLogs } from "@/lib/script-feedback";
 import { currentTaskText, taskLogLinesOf } from "@/task-center/derivations";
@@ -208,24 +210,21 @@ export function useTaskController(
     // controllers); when defined, require an exact match on `task.scope`
     // (nullish-normalized).
     const prev = entry.getSnapshot();
-    // When `start()` handed us the exact task id, prefer that row. Otherwise a
-    // concurrent run of the same type (e.g. a batch run alongside
-    // this beat's) can win `find` and repoint this entry's scope and beat
-    // coverage onto someone else's run. Purely a preference — it never removes
-    // a match, so plain discovery (page reload, activeTaskId still null) is
-    // unaffected.
-    const match =
-      (prev.activeTaskId !== null
-        ? tasks.find((t) => t.task_id === prev.activeTaskId && isActiveStatus(t.status))
-        : undefined) ??
-      tasks.find(
-        (t) =>
-          candidates.includes(t.task_type) &&
-          (key.beatNum === undefined || t.beat_num === key.beatNum) &&
-          (key.scope === undefined || (t.scope ?? null) === (key.scope ?? null)) &&
-          matchesCoverage(t) &&
-          isActiveStatus(t.status),
-      );
+    const expectedScope = prev.activeScope ?? key.scope;
+    const sameProject = (task: { project_id?: string }) => !task.project_id || task.project_id === key.project;
+    const exact = prev.activeTaskId === null ? undefined : tasks.find((task) =>
+      task.task_id === prev.activeTaskId && sameProject(task) && isActiveStatus(task.status),
+    );
+    // V2 singles are pinned to the submitted run. Legacy streams are tied to
+    // the slot, so follow its active row when the previous run was replaced.
+    const pinned = prev.activeTaskId !== null && supportsApiContractV2("tasks");
+    const match = exact ?? (pinned ? undefined : tasks.find((task) =>
+      sameProject(task) && candidates.includes(task.task_type) &&
+      (key.beatNum === undefined || task.beat_num === key.beatNum) &&
+      (expectedScope === undefined || (task.scope ?? null) === (expectedScope ?? null)) &&
+      matchesCoverage(task) && isActiveStatus(task.status),
+    ));
+    if (pinned && !match) return;
     if (match) {
       // A silent row means "unknown", not "no beats" — but if it is the very
       // run `start()` just submitted, we already know its beats and must not
@@ -269,6 +268,7 @@ export function useTaskController(
   // Only the owner opens an EventSource. Observers pass `enabled=false`.
   // Callbacks stashed in a ref so they don't reopen the stream on every render.
   const callbacksRef = useRef({ onComplete, onError });
+  const previousRunsRef = useRef(new Set<string>());
   callbacksRef.current = { onComplete, onError };
 
   // Fallback for missed per-task SSE terminal events. The project task list is
@@ -285,6 +285,8 @@ export function useTaskController(
       (t) =>
         candidates.includes(t.task_type) &&
         (!snapshot.activeTaskId || t.task_id === snapshot.activeTaskId) &&
+        (snapshot.activeTaskId || !t.task_id || !previousRunsRef.current.has(t.task_id)) &&
+        (!t.project_id || t.project_id === key.project) &&
         (key.beatNum === undefined || t.beat_num === key.beatNum) &&
         ((snapshot.activeScope ?? key.scope) === undefined ||
           (t.scope ?? null) === ((snapshot.activeScope ?? key.scope) ?? null)) &&
@@ -315,7 +317,7 @@ export function useTaskController(
     if (match.status === "completed") {
       if (invalidateKeys) {
         invalidateKeys.forEach((queryKey) =>
-          queryClient.invalidateQueries({ queryKey }),
+          invalidateTaskResult(queryClient, key.project, match.task_id, queryKey),
         );
       }
       callbacksRef.current.onComplete?.(match.result);
@@ -351,15 +353,21 @@ export function useTaskController(
     // the UI don't know the server-computed scope (e.g., selection_scope =
     // mode_key + sha1(beats)), so activeScope from reconcile is authoritative.
     scope: snapshot.activeScope ?? key.scope,
+    taskId: snapshot.activeTaskId,
+    previousTaskIds: previousRunsRef.current,
     enabled: isOwner && snapshot.started,
     invalidateKeys,
     showCompleteToast,
     onComplete: (r) => {
-      entry.setSnapshot({ ...entry.getSnapshot(), started: false });
+      const current = entry.getSnapshot();
+      if (!current.started) return;
+      entry.setSnapshot({ ...current, started: false });
       callbacksRef.current.onComplete?.(r);
     },
     onError: (e) => {
-      entry.setSnapshot({ ...entry.getSnapshot(), started: false });
+      const current = entry.getSnapshot();
+      if (!current.started) return;
+      entry.setSnapshot({ ...current, started: false });
       callbacksRef.current.onError?.(e);
     },
   });
@@ -368,8 +376,8 @@ export function useTaskController(
   // Done post-commit to avoid writing during render.
   useEffect(() => {
     if (!isOwner) return;
-    if (!snapshot.started && ownerStream.status === "idle") return;
     const current = entry.getSnapshot();
+    if (!current.started && !TERMINAL_STATUSES.has(ownerStream.status)) return;
     const prev = current.streamState;
     const ownerLogs = ownerStream.logs ?? [];
     const logsSame =
@@ -442,65 +450,6 @@ export function useTaskController(
     appendLogs(snapshot.streamState.logs);
   }, [snapshot.streamState.logs, appendLogs]);
 
-  // Fallback terminal reconciliation. The per-task SSE is the primary path,
-  // but if the terminal event is missed the `/tasks` list still knows the
-  // truth. Clear local spinners from that authoritative task row.
-  useEffect(() => {
-    if (!isOwner) return;
-    if (!snapshot.started) return;
-    if (tasksRes === undefined) return;
-
-    const tasks = tasksRes.data ?? [];
-    const activeScope = snapshot.activeScope ?? key.scope ?? null;
-    const match = tasks.find(
-      (t) =>
-        t.task_type === snapshot.activeTaskType &&
-        (!snapshot.activeTaskId || t.task_id === snapshot.activeTaskId) &&
-        (key.beatNum === undefined || t.beat_num === key.beatNum) &&
-        (activeScope === null || (t.scope ?? null) === activeScope) &&
-        matchesCoverage(t) &&
-        !isActiveStatus(t.status),
-    );
-    if (!match) return;
-
-    entry.setSnapshot({
-      ...entry.getSnapshot(),
-      started: false,
-      activeScope: match.scope ?? activeScope,
-      streamState: {
-        status: match.status,
-        progress: match.progress ?? 1,
-        currentTask: currentTaskText(match, t),
-        result: match.result ?? null,
-        error: match.error ?? null,
-        logs: taskLogLinesOf(match, t),
-      },
-    });
-    if (invalidateKeys) {
-      invalidateKeys.forEach((queryKey) => {
-        queryClient.invalidateQueries({ queryKey });
-      });
-    }
-    if (match.status === "completed") {
-      callbacksRef.current.onComplete?.(match.result);
-    } else if (match.status === "failed") {
-      callbacksRef.current.onError?.(match.error || "Task failed");
-    }
-  }, [
-    isOwner,
-    snapshot.started,
-    snapshot.activeScope,
-    snapshot.activeTaskType,
-    snapshot.activeTaskId,
-    tasksRes,
-    key.scope,
-    key.beatNum,
-    entry,
-    invalidateKeys,
-    queryClient,
-    matchesCoverage,
-  ]);
-
   useEffect(() => {
     const current = snapshot.streamState.currentTask;
     if (!current) return;
@@ -520,6 +469,9 @@ export function useTaskController(
   const start = useCallback(
     (override?: { scope?: string; taskId?: string; beatNumbers?: number[] }) => {
       logsRef.current = [];
+      previousRunsRef.current = new Set(
+        (tasksRes?.data ?? []).filter((task) => TERMINAL_STATUSES.has(task.status)).flatMap((task) => task.task_id ? [task.task_id] : []),
+      );
       // Re-open the reconcile window so the NEXT /tasks poll tick can discover
       // the server-assigned scope for this run. Callers that *know* the scope
       // up front (from the TaskResponse returned by the mutation) should pass
@@ -548,7 +500,7 @@ export function useTaskController(
         },
       });
     },
-    [entry, key.taskType, key.scope, key.beatNum],
+    [entry, key.taskType, key.scope, key.beatNum, tasksRes],
   );
 
   const activeBeatNumbers = snapshot.activeBeatNumbers;

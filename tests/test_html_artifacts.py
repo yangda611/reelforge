@@ -3,12 +3,29 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import subprocess
 import tracemalloc
 import zipfile
 
 import pytest
 
 from novelvideo.freezone.html_artifacts import ArtifactStore, ArtifactConflict
+
+
+def _link(path: Path, target: Path) -> None:
+    if os.name == 'nt' and target.is_dir():
+        subprocess.run(
+            ['cmd.exe', '/d', '/c', 'mklink', '/j', str(path), str(target)],
+            capture_output=True,
+            check=True,
+        )
+        return
+    try:
+        path.symlink_to(target, target_is_directory=target.is_dir())
+    except OSError as exc:
+        if getattr(exc, 'winerror', None) != 1314:
+            raise
+        pytest.skip('Windows file symlinks require SeCreateSymbolicLinkPrivilege on this host')
 
 
 def _write(args):
@@ -91,7 +108,7 @@ def test_export_refuses_symlink_escape(tmp_path):
     root = tmp_path / 'project'
     root.mkdir()
     (tmp_path / 'private.png').write_bytes(b'private')
-    (root / 'image.png').symlink_to(tmp_path / 'private.png')
+    _link(root / 'image.png', tmp_path / 'private.png')
     store = ArtifactStore(root)
     first = store.create(title='Demo', html='<img src="image.png">')
     with pytest.raises(ValueError):
@@ -125,7 +142,7 @@ def test_metadata_publish_failure_keeps_previous_revision(tmp_path, monkeypatch)
 def test_export_refuses_symlink_directory_even_if_inside_project(tmp_path):
     (tmp_path / 'media').mkdir()
     (tmp_path / 'media' / 'a.png').write_bytes(b'png')
-    (tmp_path / 'linked').symlink_to(tmp_path / 'media')
+    _link(tmp_path / 'linked', tmp_path / 'media')
     store = ArtifactStore(tmp_path)
     artifact = store.create(title='Test', html='<img src="linked/a.png">')
     with pytest.raises(ValueError):
@@ -147,10 +164,10 @@ def test_storage_refuses_symlinked_peer_files(tmp_path, component):
     target = own / 'freezone' / '_html_artifacts'
     target.parent.mkdir(parents=True)
     if component == 'directory':
-        target.symlink_to(peer / 'freezone' / '_html_artifacts')
+        _link(target, peer / 'freezone' / '_html_artifacts')
     else:
         target.mkdir()
-        (target / secret['id']).symlink_to(peer / 'freezone' / '_html_artifacts' / secret['id'])
+        _link(target / secret['id'], peer / 'freezone' / '_html_artifacts' / secret['id'])
     with pytest.raises(ValueError):
         ArtifactStore(own).get(secret['id'])
 
@@ -362,7 +379,7 @@ def test_revision_refuses_symlinked_html(tmp_path):
     private = tmp_path / 'private.html'
     private.write_text('private')
     file.unlink()
-    file.symlink_to(private)
+    _link(file, private)
     with pytest.raises(ValueError):
         store.get(first['id'])
 
@@ -412,7 +429,7 @@ def test_read_refuses_symlink_swap_after_metadata_check(tmp_path, monkeypatch):
         original(path)
         if path == target and not path.is_symlink():
             path.unlink()
-            path.symlink_to(peer)
+            _link(path, peer)
 
     monkeypatch.setattr(store, '_regular', swap)
     with pytest.raises(ValueError):
@@ -434,6 +451,36 @@ def test_export_file_is_temporary_per_request(tmp_path):
     finally:
         path.unlink(missing_ok=True)
         second.unlink(missing_ok=True)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Native Windows handle semantics')
+def test_windows_artifact_handle_rejects_reparse_and_pins_file_and_parent(tmp_path):
+    from novelvideo.freezone._windows_artifact_io import open_file
+
+    project = tmp_path / 'project'
+    media = project / 'media'
+    media.mkdir(parents=True)
+    target = media / 'page.html'
+    target.write_bytes(b'authorized')
+    peer = tmp_path / 'peer'
+    peer.mkdir()
+    (peer / target.name).write_bytes(b'private')
+
+    with open_file(project, target) as stream:
+        with pytest.raises(PermissionError):
+            target.rename(media / 'old.html')
+        with pytest.raises(PermissionError):
+            media.rename(project / 'old')
+        assert stream.read() == b'authorized'
+    with pytest.raises(ValueError, match='file type'):
+        with open_file(project, media):
+            pass
+
+    media.rename(project / 'old')
+    _link(media, peer)
+    with pytest.raises(ValueError, match='reparse point'):
+        with open_file(project, target):
+            pass
 
 
 def test_access_removes_legacy_persistent_export_cache(tmp_path):

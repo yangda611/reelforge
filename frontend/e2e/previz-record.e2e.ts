@@ -7,6 +7,7 @@
  * 跑在真浏览器里是因为这条路上的东西 jsdom 一样都没有：WebGL、WebCodecs、rAF 节拍。
  * 不需要登录也不需要后端，`/api/v1` 全部在这里拦掉。
  */
+import { createHash } from "node:crypto";
 import { expect, test, type Request } from "@playwright/test";
 import { ALL_FORMATS, BufferSource, Input } from "mediabunny";
 
@@ -26,10 +27,35 @@ function uploadedFile(request: Request): Buffer {
 
 test("records a constant 30 fps mp4 and lands it on the canvas", async ({ page }) => {
   let recording: Buffer | null = null;
+  let uploadCheckPayload: { sha256?: string; size?: number; filename?: string } | null = null;
+  const uploadFlowOrder: string[] = [];
   const unexpected: string[] = [];
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
-    if (request.method() === "POST" && request.url().endsWith("/freezone/upload")) {
+    const pathname = new URL(request.url()).pathname;
+    if (
+      request.method() === "POST" &&
+      pathname === "/api/v1/projects/smoke/freezone/upload/check"
+    ) {
+      uploadFlowOrder.push("upload/check");
+      uploadCheckPayload = request.postDataJSON() as {
+        sha256?: string;
+        size?: number;
+        filename?: string;
+      };
+      await route.fulfill({
+        json: {
+          ok: true,
+          data: { found: false },
+        },
+      });
+      return;
+    }
+    if (
+      request.method() === "POST" &&
+      pathname === "/api/v1/projects/smoke/freezone/upload"
+    ) {
+      uploadFlowOrder.push("upload");
       recording = uploadedFile(request);
       await route.fulfill({
         json: {
@@ -57,6 +83,12 @@ test("records a constant 30 fps mp4 and lands it on the canvas", async ({ page }
   ]);
 
   expect(recording).not.toBeNull();
+  expect(uploadFlowOrder).toEqual(["upload/check", "upload"]);
+  expect(uploadCheckPayload).toMatchObject({
+    size: recording!.length,
+    sha256: createHash("sha256").update(recording!).digest("hex"),
+  });
+
   const input = new Input({ source: new BufferSource(recording!), formats: ALL_FORMATS });
   const video = await input.getPrimaryVideoTrack();
   expect(video?.codec).toBe("avc");

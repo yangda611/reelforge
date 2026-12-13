@@ -19,6 +19,7 @@ export type ClientFrame =
   | {
       type: "scope.set";
       scope: ChatScope;
+      turn_id?: string;
       history_limit?: number;
       history_before?: string | null;
     }
@@ -157,6 +158,9 @@ export type ServerFrame =
       scope: ChatScope;
       history: unknown[];
       busy?: boolean;
+      turn_id?: string;
+      active_turn_id?: string | null;
+      turn_status?: string | { turn_id?: string; status?: string } | null;
     }
   | {
       type: "chat.busy";
@@ -180,6 +184,7 @@ export type ServerFrame =
       scope?: ChatScope;
       thread_id?: string | null;
       turn_id?: string;
+      business_turn_id?: string;
       status?: string | null;
       disposition?: string | null;
       error?: unknown;

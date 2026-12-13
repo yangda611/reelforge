@@ -687,6 +687,14 @@ def _project_task_failure_for_exception(
     except Exception:
         pass
 
+    try:
+        from novelvideo.task_backend.runners.video import ComposeEpisodeError
+
+        if isinstance(exc, ComposeEpisodeError):
+            return str(exc), {"error_code": exc.error_code, **exc.details}, True
+    except Exception:
+        pass
+
     if not isinstance(exc, Exception):
         raise exc
     from novelvideo.utils.error_redaction import safe_exception_message
@@ -925,6 +933,7 @@ def run_project_task_core_sync(
                 scope=scope,
                 expected_task_id=run_task_id,
                 metadata=run_metadata,
+                lease_generation=(metadata or {}).get("lease_generation"),
             )
             if not execution_started:
                 logger.info(
@@ -934,6 +943,13 @@ def run_project_task_core_sync(
                     task_type,
                     run_task_id,
                 )
+                current = manager.get_task_for_project(
+                    ctx, task_type, episode, beat_num=beat_num, scope=scope,
+                )
+                if current is not None and current.task_id == run_task_id and current.status in {
+                    "submitting", "queued", "running", "completed",
+                }:
+                    return {"duplicate_delivery": True}
                 asyncio.run(
                     _refund_feature_credit_reservation(
                         feature_reservation_id,

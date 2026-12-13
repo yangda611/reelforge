@@ -57,16 +57,13 @@ function AppLayout() {
   const validatedUsernameRef = useRef<string | null>(null);
   const params = useParams({ strict: false }) as { project?: string };
   const routeProject = params.project ?? null;
-  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const location = useRouterState({ select: (s) => s.resolvedLocation ?? s.location });
+  const pathname = location.pathname;
   // 视频合成是整页工作区：Studio 自己的标题栏要和右侧虾导从 y=0 对齐，所以
   // 这里让出顶栏和底部任务条，把整块高度交给画布宿主里的 Studio。
-  const isFreezoneCompose = useRouterState({
-    select: (s) => {
-      if (!/^\/projects\/[^/]+\/freezone$/.test(s.location.pathname)) return false;
-      const compose = (s.location.search as { compose?: unknown }).compose;
-      return typeof compose === "string" && compose.length > 0;
-    },
-  });
+  const compose = (location.search as { compose?: unknown } | undefined)?.compose;
+  const isFreezoneCompose = /^\/projects\/[^/]+\/freezone$/.test(pathname) &&
+    typeof compose === "string" && compose.length > 0;
   const isProjectDashboard = pathname === "/";
   const projectSummaries = useAllProjectSummaries();
   const canonicalProject = routeProject
@@ -205,10 +202,11 @@ function AppLayout() {
   }, [username, navigate, validateSession]);
 
   useEffect(() => {
-    if (routeProject && !projectSummaries.isLoading && canonicalProject === null) {
+    if (routeProject && !projectSummaries.isLoading && !projectSummaries.isFetching &&
+        !projectSummaries.error && canonicalProject === null) {
       navigate({ to: "/", replace: true });
     }
-  }, [canonicalProject, navigate, projectSummaries.isLoading, routeProject]);
+  }, [canonicalProject, navigate, projectSummaries.error, projectSummaries.isFetching, projectSummaries.isLoading, routeProject]);
 
   if (
     routeProject &&

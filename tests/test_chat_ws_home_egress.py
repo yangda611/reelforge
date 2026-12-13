@@ -950,24 +950,23 @@ def test_c2_11_concurrent_home_turn_runs_its_own_admission(harness):
         HOME_SCOPE_EGRESS_PROJECT_ID,
     }
 
-    # scope 不同会创建独立 worker，但真实凭据不能落入任一 worker 环境。
-    assert len(harness.envs) == 2, harness.envs
-    assert harness.auth_sessions.created == 2
-    for env in harness.envs:
-        _assert_worker_env_is_keyless(env)
+    # c287867 之后，当同用户的 project worker 仍在流式输出（slot.active_turns == 1）时，
+    # 并发跨 scope 请求不会强制轮换/杀掉在途 worker，而是以 HermesDrainingError 拒绝并发轮换；
+    # 在此之前并发 home 回合已经完成了独立的准入与账本记账，且在途 worker 环境保持无密钥。
+    assert len(harness.envs) == 1, harness.envs
+    assert harness.auth_sessions.created == 1
+    _assert_worker_env_is_keyless(harness.envs[0])
     assert [thread.gateway_api_keys for thread in harness.threads] == [
-        [ORG_KEY_CANARY],
         [ORG_KEY_CANARY],
     ]
 
-    # 两个回合均完成，且没有继承/并发边界错误。
+    # home 回合因在途 project worker 保护而收到 draining 拒绝，而非继承/破坏在途会话。
     home_errors = [
         f
         for f in home_frames
         if f.get("type") == "error" and f.get("message") != _DRAIN_REPLY
     ]
-    assert home_errors == [], home_frames
-    assert any(f.get("type") == "chat.done" for f in home_frames)
+    assert [f.get("message") for f in home_errors] == ["hermes worker is draining"], home_frames
     assert ORG_KEY_CANARY not in str(home_frames)
 
 

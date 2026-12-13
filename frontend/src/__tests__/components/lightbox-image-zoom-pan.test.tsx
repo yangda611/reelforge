@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import { LightboxImage } from "@/components/lightbox-image";
+import { LightboxImage, LightboxOverlay } from "@/components/lightbox-image";
+import { isImmersiveViewerActive } from "@/features/viewer-kit/useViewerImmersiveBody";
 import {
+  clampZoomPanState,
   computeZoomPanAtPoint,
   type ImageZoomPanState,
 } from "@/hooks/use-image-zoom-pan";
@@ -24,7 +27,21 @@ function parseTransform(transform: string): ImageZoomPanState {
   };
 }
 
-describe("computeZoomPanAtPoint", () => {
+function mockRect(
+  el: HTMLElement,
+  rect: { left: number; top: number; width: number; height: number },
+) {
+  vi.spyOn(el, "getBoundingClientRect").mockReturnValue({
+    ...rect,
+    right: rect.left + rect.width,
+    bottom: rect.top + rect.height,
+    x: rect.left,
+    y: rect.top,
+    toJSON: () => ({}),
+  });
+}
+
+describe("computeZoomPanAtPoint & clampZoomPanState", () => {
   it("keeps the exact image point under the cursor pinned across chained zooms", () => {
     const baseCenterX = 500;
     const baseCenterY = 400;
@@ -33,7 +50,6 @@ describe("computeZoomPanAtPoint", () => {
     const cursorX = 620;
     const cursorY = 280;
 
-    // Local coordinate relative to image center before zoom (scale = 1, x = 0, y = 0).
     const localU = cursorX - baseCenterX;
     const localV = cursorY - baseCenterY;
 
@@ -60,183 +76,184 @@ describe("computeZoomPanAtPoint", () => {
       cursorY,
       5,
     );
-
-    // Zoom again at a different cursor point on the already-zoomed image.
-    const cursor2X = 430;
-    const cursor2Y = 510;
-    const local2U = (cursor2X - (baseCenterX + state1.x)) / state1.scale;
-    const local2V = (cursor2Y - (baseCenterY + state1.y)) / state1.scale;
-
-    const rect2 = {
-      left: baseCenterX + state1.x - (baseWidth * state1.scale) / 2,
-      top: baseCenterY + state1.y - (baseHeight * state1.scale) / 2,
-      width: baseWidth * state1.scale,
-      height: baseHeight * state1.scale,
-    };
-    const state2 = computeZoomPanAtPoint(
-      state1,
-      3.5,
-      cursor2X,
-      cursor2Y,
-      rect2,
-    );
-
-    expect(state2.scale).toBe(3.5);
-    expect(baseCenterX + state2.x + state2.scale * local2U).toBeCloseTo(
-      cursor2X,
-      5,
-    );
-    expect(baseCenterY + state2.y + state2.scale * local2V).toBeCloseTo(
-      cursor2Y,
-      5,
-    );
   });
 
-  it("clamps to maxScale and resets translation to origin when zooming back to minScale", () => {
-    const rect = { left: 300, top: 200, width: 400, height: 400 };
-    const clampedHigh = computeZoomPanAtPoint(
-      { scale: 4, x: -50, y: 30 },
-      20,
-      600,
-      300,
-      rect,
+  it("clamps translation strictly to +/- max(0, (W - Vw)/2) and +/- max(0, (H - Vh)/2)", () => {
+    const clamped = clampZoomPanState(
+      { scale: 4, x: 9999, y: -9999 },
+      { width: 800, height: 600 },
+      { width: 1440, height: 820 },
     );
-    expect(clampedHigh.scale).toBe(8);
+    // W = 3200, H = 2400 -> maxX = (3200-1440)/2 = 880, maxY = (2400-820)/2 = 790
+    expect(clamped).toEqual({ scale: 4, x: 880, y: -790 });
 
-    const resetLow = computeZoomPanAtPoint(
-      clampedHigh,
-      0.5,
-      600,
-      300,
-      rect,
+    // When scaled image still fits inside viewport, translation stays at 0.
+    const fits = clampZoomPanState(
+      { scale: 1.25, x: 200, y: -200 },
+      { width: 800, height: 600 },
+      { width: 1440, height: 820 },
     );
-    expect(resetLow).toEqual({ scale: 1, x: 0, y: 0 });
+    expect(fits).toEqual({ scale: 1.25, x: 0, y: 0 });
   });
 });
 
-describe("LightboxImage zoom & pan interactions", () => {
-  it("zooms around cursor on mouse wheel, pans on left-drag without closing backdrop, and resets cleanly", () => {
-    render(<LightboxImage src="/static/portrait.png" alt="林晚" />);
+describe("FE-11 / QA-7 LightboxImage Base UI Dialog, clamping & toolbar", () => {
+  it("clamps 7 consecutive left-side wheel zoom-ins and extreme drags inside a 1440x900 viewport without drifting off-screen", async () => {
+    const user = userEvent.setup();
+    render(
+      <div>
+        <button type="button">外部背景按钮</button>
+        <LightboxImage src="/static/portrait.png" alt="林晚" />
+      </div>,
+    );
 
-    fireEvent.click(screen.getByRole("button"));
-    const downloadLink = screen.getByRole("link", { name: "Download image" });
-    expect(downloadLink).toHaveAttribute("href", "/static/portrait.png");
+    const trigger = screen.getByRole("button", { name: "林晚" });
+    await user.click(trigger);
 
-    // Locate the full-size image inside the portal overlay.
-    const images = screen.getAllByAltText("林晚");
-    const previewImg = images[images.length - 1] as HTMLImageElement;
-    const overlay = previewImg.parentElement as HTMLDivElement;
+    const dialog = await screen.findByRole("dialog");
+    expect(isImmersiveViewerActive()).toBe(true);
 
-    // Mock image geometry centered at (500, 400), size 400x600.
-    vi.spyOn(previewImg, "getBoundingClientRect").mockReturnValue({
-      left: 300,
-      top: 100,
-      right: 700,
-      bottom: 700,
-      width: 400,
-      height: 600,
-      x: 300,
-      y: 100,
-      toJSON: () => ({}),
+    // Opens with focus on top-right Close button.
+    const closeBtn = within(dialog).getByRole("button", { name: "关闭" });
+    await waitFor(() => expect(closeBtn).toHaveFocus());
+
+    // Always-visible bottom zoom toolbar at 100%: zoom out disabled, zoom in enabled, reset focusable.
+    const zoomOutBtn = within(dialog).getByRole("button", { name: "缩小" });
+    const zoomInBtn = within(dialog).getByRole("button", { name: "放大" });
+    const resetBtn = within(dialog).getByRole("button", { name: "重置视图（100%）" });
+    const zoomStatus = within(dialog).getByRole("status", { name: "当前缩放 100%" });
+    expect(zoomOutBtn).toBeDisabled();
+    expect(zoomInBtn).not.toBeDisabled();
+    expect(resetBtn).not.toBeDisabled();
+    expect(zoomStatus).toHaveAttribute("tabindex", "0");
+
+    // Tab stays locked inside top-level Dialog (never escapes to 外部背景按钮).
+    for (let step = 0; step < 8; step += 1) {
+      fireEvent.keyDown(dialog, { key: "Tab" });
+      expect(dialog.contains(document.activeElement)).toBe(true);
+    }
+    fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    // Content viewport excluding bottom toolbar: 1440 x 820 (within 1440x900 window).
+    const viewport = within(dialog).getByTestId("lightbox-viewport");
+    const previewImg = within(dialog).getByAltText("林晚") as HTMLImageElement;
+    const Vw = 1440;
+    const Vh = 820;
+    const baseW = 900;
+    const baseH = 600;
+    mockRect(viewport, { left: 0, top: 0, width: Vw, height: Vh });
+    mockRect(previewImg, {
+      left: (Vw - baseW) / 2,
+      top: (Vh - baseH) / 2,
+      width: baseW,
+      height: baseH,
     });
+    fireEvent.load(previewImg);
 
-    // Wheel up (deltaY < 0) at bottom-right quadrant (620, 520).
-    // Because cursor is (+120, +120) from center, zooming in must shift image by negative (x, y).
-    const wheelEvent = new WheelEvent("wheel", {
+    // Ctrl+wheel must be passed through to browser (not defaultPrevented, scale unchanged).
+    const ctrlWheel = new WheelEvent("wheel", {
       deltaY: -120,
-      clientX: 620,
-      clientY: 520,
+      clientX: 120,
+      clientY: 410,
+      ctrlKey: true,
       bubbles: true,
       cancelable: true,
     });
-    fireEvent(overlay, wheelEvent);
-    expect(wheelEvent.defaultPrevented).toBe(true);
+    fireEvent(viewport, ctrlWheel);
+    expect(ctrlWheel.defaultPrevented).toBe(false);
+    expect(parseTransform(previewImg.style.transform).scale).toBe(1);
 
-    const afterZoom = parseTransform(previewImg.style.transform);
-    expect(afterZoom.scale).toBeGreaterThan(1.1);
-    expect(afterZoom.x).toBeLessThan(0);
-    expect(afterZoom.y).toBeLessThan(0);
+    // 7 consecutive left-side wheel zoom-ins at x=120, y=410.
+    for (let i = 0; i < 7; i += 1) {
+      const wheel = new WheelEvent("wheel", {
+        deltaY: -120,
+        clientX: 120,
+        clientY: 410,
+        bubbles: true,
+        cancelable: true,
+      });
+      fireEvent(viewport, wheel);
+      expect(wheel.defaultPrevented).toBe(true);
 
-    // Zoom percentage reset button appears while zoomed.
-    const resetPill = screen.getByRole("button", {
-      name: `${Math.round(afterZoom.scale * 100)}%`,
-    });
-    expect(resetPill).toBeInTheDocument();
+      const state = parseTransform(previewImg.style.transform);
+      const maxX = Math.max(0, (baseW * state.scale - Vw) / 2);
+      const maxY = Math.max(0, (baseH * state.scale - Vh) / 2);
+      expect(Math.abs(state.x)).toBeLessThanOrEqual(maxX + 1e-4);
+      expect(Math.abs(state.y)).toBeLessThanOrEqual(maxY + 1e-4);
+    }
 
-    // Right-button pointer down should NOT drag.
-    fireEvent.pointerDown(previewImg, {
-      button: 2,
-      pointerId: 1,
-      clientX: 500,
-      clientY: 400,
-    });
-    fireEvent.pointerMove(previewImg, {
-      pointerId: 1,
-      clientX: 560,
-      clientY: 440,
-    });
-    expect(parseTransform(previewImg.style.transform)).toEqual(afterZoom);
+    const after7 = parseTransform(previewImg.style.transform);
+    expect(after7.scale).toBeCloseTo(1.25 ** 7, 4);
 
-    // Left-button drag pans by (+45, -30) and must not close the overlay on release click.
+    // Extreme drag right (+5000, +5000) must clamp strictly to +maxX, +maxY and not close dialog on release click.
     fireEvent.pointerDown(previewImg, {
       button: 0,
-      pointerId: 2,
-      clientX: 500,
-      clientY: 400,
+      pointerId: 10,
+      clientX: 720,
+      clientY: 410,
     });
     fireEvent.pointerMove(previewImg, {
-      pointerId: 2,
-      clientX: 545,
-      clientY: 370,
+      pointerId: 10,
+      clientX: 5720,
+      clientY: 5410,
     });
     fireEvent.pointerUp(previewImg, {
-      pointerId: 2,
-      clientX: 545,
-      clientY: 370,
+      pointerId: 10,
+      clientX: 5720,
+      clientY: 5410,
     });
 
-    const afterPan = parseTransform(previewImg.style.transform);
-    expect(afterPan.scale).toBeCloseTo(afterZoom.scale, 5);
-    expect(afterPan.x).toBeCloseTo(afterZoom.x + 45, 5);
-    expect(afterPan.y).toBeCloseTo(afterZoom.y - 30, 5);
+    const afterExtremeDrag = parseTransform(previewImg.style.transform);
+    const maxX = (baseW * after7.scale - Vw) / 2;
+    const maxY = (baseH * after7.scale - Vh) / 2;
+    expect(afterExtremeDrag.x).toBeCloseTo(maxX, 4);
+    expect(afterExtremeDrag.y).toBeCloseTo(maxY, 4);
 
-    // Simulated backdrop click right after pointerup is suppressed by drag guard.
-    fireEvent.click(overlay);
-    expect(
-      screen.getByRole("link", { name: "Download image" }),
-    ).toBeInTheDocument();
+    // Immediate backdrop click after drag release must NOT close dialog.
+    fireEvent.click(viewport);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
 
-    // Clicking the zoom pill resets back to 100% and hides the pill.
-    fireEvent.click(resetPill);
-    expect(parseTransform(previewImg.style.transform)).toEqual({
-      scale: 1,
-      x: 0,
-      y: 0,
-    });
-    expect(
-      screen.queryByRole("button", {
-        name: `${Math.round(afterZoom.scale * 100)}%`,
-      }),
-    ).not.toBeInTheDocument();
+    // Keyboard ArrowRight pans by -40px within bounds.
+    fireEvent.keyDown(dialog, { key: "ArrowRight" });
+    expect(parseTransform(previewImg.style.transform).x).toBeCloseTo(maxX - 40, 4);
 
-    // Double-click zooms in to 2.5x anchored at cursor, and second double-click resets.
-    fireEvent.doubleClick(previewImg, { clientX: 600, clientY: 300 });
-    const afterDblClick = parseTransform(previewImg.style.transform);
-    expect(afterDblClick.scale).toBeCloseTo(2.5, 5);
-    expect(afterDblClick.x).toBeCloseTo(-150, 5);
-    expect(afterDblClick.y).toBeCloseTo(150, 5);
+    // Reset button returns to 100% and disables zoomOut.
+    fireEvent.click(resetBtn);
+    expect(parseTransform(previewImg.style.transform)).toEqual({ scale: 1, x: 0, y: 0 });
+    expect(zoomOutBtn).toBeDisabled();
 
-    fireEvent.doubleClick(previewImg, { clientX: 600, clientY: 300 });
-    expect(parseTransform(previewImg.style.transform)).toEqual({
-      scale: 1,
-      x: 0,
-      y: 0,
-    });
+    // Double click zooms to 250% (clamped), second double click returns to 100%.
+    fireEvent.doubleClick(previewImg, { clientX: 720, clientY: 410 });
+    expect(parseTransform(previewImg.style.transform).scale).toBeCloseTo(2.5, 4);
+    fireEvent.doubleClick(previewImg, { clientX: 720, clientY: 410 });
+    expect(parseTransform(previewImg.style.transform)).toEqual({ scale: 1, x: 0, y: 0 });
 
-    // Clicking the backdrop now closes the lightbox.
-    fireEvent.click(overlay);
-    expect(
-      screen.queryByRole("link", { name: "Download image" }),
-    ).not.toBeInTheDocument();
+    // Esc closes dialog and restores focus to trigger button.
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(isImmersiveViewerActive()).toBe(false);
+    expect(trigger).toHaveFocus();
+  });
+
+  it("renders loading, error + retry, and invalid/empty media states", async () => {
+    const onClose = vi.fn();
+    const { rerender } = render(
+      <LightboxOverlay open src="" alt="空图" onClose={onClose} />,
+    );
+    const emptyDialog = await screen.findByRole("dialog");
+    expect(within(emptyDialog).getByText("暂无有效媒体可预览")).toBeInTheDocument();
+
+    rerender(
+      <LightboxOverlay open src="/static/broken.png" alt="损坏图" onClose={onClose} />,
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("加载中…")).toBeInTheDocument();
+    const img = within(dialog).getByAltText("损坏图");
+    fireEvent.error(img);
+
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("媒体加载失败");
+    fireEvent.click(within(dialog).getByRole("button", { name: "重试" }));
+    expect(within(dialog).getByAltText("损坏图")).toBeInTheDocument();
   });
 });

@@ -4,7 +4,8 @@ import asyncio
 import logging
 import re
 import shutil
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, AsyncIterator
@@ -33,6 +34,7 @@ from novelvideo.api.upload_workers import (
 )
 from novelvideo.api.deps import (
     may_run_asset_repair,
+    close_store_quietly,
     make_sqlite_store,
     make_sqlite_store_for_context,
     make_static_url_for_context,
@@ -98,11 +100,23 @@ from novelvideo.seedance2_i2v.character_voice_storage import (
     character_voice_slot_metadata as _voice_slot_metadata,
     voice_content_sha256,
 )
-from novelvideo.sqlite_store import SQLiteStore
+from novelvideo.sqlite_store import CharacterVersionConflict, SQLiteStore
 
 logger = logging.getLogger("novelvideo.api.characters")
 
-router = APIRouter()
+_request_stores: ContextVar[AsyncExitStack | None] = ContextVar("character_request_stores", default=None)
+
+
+async def _character_store_lifetime():
+    async with AsyncExitStack() as stack:
+        token = _request_stores.set(stack)
+        try:
+            yield
+        finally:
+            _request_stores.reset(token)
+
+
+router = APIRouter(dependencies=[Depends(_character_store_lifetime, scope="function")])
 
 CHARACTER_IMAGE_SELECTION_CONFIG_KEY = "character_image_selection"
 ASSET_IMAGE_SELECTION_CONFIG_KEYS = {
@@ -139,6 +153,9 @@ async def _resolve_character_project(
         if resolved.ctx
         else await make_sqlite_store(resolved.username, resolved.project_name)
     )
+    stack = _request_stores.get()
+    if stack is not None:
+        stack.push_async_callback(close_store_quietly, store)
     return (
         resolved.ctx,
         resolved.username,
@@ -812,6 +829,7 @@ async def list_characters(
                     ),
                 )
             ),
+            "version": getattr(c, "updated_at", "") or "",
             # 只出 id，不出身份详情。资产页要把 ``?type=identity&id=`` 深链解析到
             # 拥有它的角色，此前是遍历每个角色各调一次 ``/characters/{name}/identities``
             # ——角色有多少个就发多少个请求，只为建一张 id→角色名 的表。身份已经随
@@ -1253,6 +1271,7 @@ async def restore_character_asset_history(
     }
 
 
+@router.put("/projects/{project}/characters/{name}")
 @router.patch("/projects/{project}/characters/{name}")
 async def update_character(
     project: str,
@@ -1269,7 +1288,7 @@ async def update_character(
     if character is None:
         return {"ok": False, "error": f"Character '{name}' not found"}
 
-    updates = body.model_dump(exclude_none=True)
+    updates = body.model_dump(exclude_none=True, exclude={"base_version"})
     requested_name = None
     if "name" in updates:
         # 消毒后再查重、再改名：斜杠会让这个角色的 {name} 接口整排 404。
@@ -1278,6 +1297,26 @@ async def update_character(
         )
         if not requested_name:
             return {"ok": False, "error": "Character name cannot be empty"}
+
+    if isinstance(store, SQLiteStore):
+        try:
+            target_name, version = await store.patch_character_fields(
+                name, updates, new_name=requested_name, base_version=body.base_version,
+            )
+        except CharacterVersionConflict as exc:
+            return JSONResponse(status_code=409, content={"detail": {
+                "code": "character_version_conflict", "current_version": exc.current_version,
+            }})
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        renamed = name != target_name and requested_name is not None
+        data = {"name": target_name, "updated_fields": (["name"] if renamed else []) + list(updates),
+                "version": version}
+        if renamed:
+            data["renamed_from"] = name
+        if not data["updated_fields"]:
+            data["message"] = "No fields to update"
+        return {"ok": True, "data": data}
 
     updated_fields: list[str] = []
     renamed_from = None

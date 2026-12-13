@@ -3,6 +3,7 @@
 import { create } from "zustand";
 import type { TaskState, StreamHealth } from "./types";
 import { isTerminal } from "./derivations";
+import { acceptsTaskUpdate } from "./task-feed";
 
 export type Filter = "all" | "running" | "failed" | "done";
 
@@ -23,6 +24,7 @@ interface TaskCenterState {
   isHydrated: boolean;
 
   hydrate(tasks: TaskState[]): void;
+  replace(tasks: Iterable<TaskState>): void;
   upsert(task: TaskState): TaskState | null;
   remove(taskKey: string): void;
   setProject(projectId: string | null): void;
@@ -66,16 +68,19 @@ export const useTaskCenterStore = create<TaskCenterState>((set, get) => ({
     const next = new Map<string, TaskState>();
     for (const t of tasks) {
       const prev = existing.get(t.task_key);
-      if (!prev || Date.parse(t.updated_at) >= Date.parse(prev.updated_at)) {
+      if (acceptsTaskUpdate(prev, t)) {
         next.set(t.task_key, t);
-      } else {
+      } else if (prev) {
         next.set(t.task_key, prev);
       }
     }
     set({ tasks: next });
   },
+
+  replace: (tasks) => set({ tasks: new Map(Array.from(tasks, (task) => [task.task_key, task])) }),
   upsert: (task) => {
     const prev = get().tasks.get(task.task_key) ?? null;
+    if (!acceptsTaskUpdate(prev ?? undefined, task)) return prev;
     const next = new Map(get().tasks);
     next.set(task.task_key, task);
     set({ tasks: next });

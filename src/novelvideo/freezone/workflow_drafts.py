@@ -6,7 +6,6 @@ import hashlib
 import json
 import re
 import sqlite3
-import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -17,9 +16,11 @@ from typing import Any
 from novelvideo.freezone.paths import CANVAS_ID_RE
 from novelvideo.i18n_message import lmsg, message_payload
 from novelvideo.sqlite_pragmas import configure_sqlite_connection
+from novelvideo.sqlite_schema import ensure_sqlite_schema
 
 SCHEMA_VERSION = "freezone_workflow_draft.v1"
 DEFAULT_TTL_SECONDS = 24 * 60 * 60
+CONFIRMATION_LEASE_SECONDS = 60
 DRAFT_ID_RE = re.compile(r"^workflow_draft_[a-zA-Z0-9_-]{1,80}$")
 DRAFT_STATUSES = {"ready", "confirming", "submitted", "confirmed", "cancelled"}
 CONFIRMATION_OUTCOMES = {"ready", "submitted", "confirmed"}
@@ -46,6 +47,8 @@ CREATE TABLE IF NOT EXISTS workflow_drafts (
     updated_at               REAL NOT NULL,
     expires_at               REAL NOT NULL,
     confirmation_started_at  REAL,
+    confirmation_lease_token TEXT NOT NULL DEFAULT '',
+    confirmation_lease_until REAL NOT NULL DEFAULT 0,
     confirmed_at             REAL
 );
 CREATE INDEX IF NOT EXISTS idx_workflow_drafts_canvas_updated
@@ -54,53 +57,34 @@ CREATE INDEX IF NOT EXISTS idx_workflow_drafts_expiry
 ON workflow_drafts(expires_at);
 """
 
-_SCHEMA_READY_PATHS: set[Path] = set()
-_SCHEMA_READY_LOCK = threading.Lock()
-
-
 def workflow_drafts_db_path(project_dir: Path) -> Path:
     return Path(project_dir) / "data.db"
-
-
-def _configure_existing_connection(conn: sqlite3.Connection) -> None:
-    conn.execute("PRAGMA busy_timeout=10000")
-    conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute("PRAGMA synchronous=NORMAL")
 
 
 @contextmanager
 def _connect(project_dir: Path):
     db_path = workflow_drafts_db_path(project_dir).resolve()
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    def initialize(conn):
+        conn.execute("BEGIN IMMEDIATE")
+        for statement in WORKFLOW_DRAFT_SCHEMA_SQL.split(";"):
+            if statement.strip():
+                conn.execute(statement)
+        columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(workflow_drafts)")}
+        for column, definition in (
+            ("task_id", "TEXT NOT NULL DEFAULT ''"),
+            ("operation_id", "TEXT NOT NULL DEFAULT ''"),
+            ("root_task_id", "TEXT NOT NULL DEFAULT ''"),
+            ("confirmation_lease_token", "TEXT NOT NULL DEFAULT ''"),
+            ("confirmation_lease_until", "REAL NOT NULL DEFAULT 0"),
+        ):
+            if column not in columns:
+                conn.execute(f"ALTER TABLE workflow_drafts ADD COLUMN {column} {definition}")
+
+    ensure_sqlite_schema(db_path, component="workflow_draft", version=2, initialize=initialize)
     conn = sqlite3.connect(db_path, timeout=10, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    if db_path not in _SCHEMA_READY_PATHS:
-        with _SCHEMA_READY_LOCK:
-            if db_path not in _SCHEMA_READY_PATHS:
-                configure_sqlite_connection(conn)
-                conn.executescript(WORKFLOW_DRAFT_SCHEMA_SQL)
-                columns = {
-                    str(row[1])
-                    for row in conn.execute("PRAGMA table_info(workflow_drafts)")
-                }
-                if "task_id" not in columns:
-                    conn.execute(
-                        "ALTER TABLE workflow_drafts ADD COLUMN task_id TEXT NOT NULL DEFAULT ''"
-                    )
-                if "operation_id" not in columns:
-                    conn.execute(
-                        "ALTER TABLE workflow_drafts ADD COLUMN operation_id TEXT NOT NULL DEFAULT ''"
-                    )
-                if "root_task_id" not in columns:
-                    conn.execute(
-                        "ALTER TABLE workflow_drafts ADD COLUMN root_task_id TEXT NOT NULL DEFAULT ''"
-                    )
-                conn.commit()
-                _SCHEMA_READY_PATHS.add(db_path)
-            else:
-                _configure_existing_connection(conn)
-    else:
-        _configure_existing_connection(conn)
+    configure_sqlite_connection(conn, set_journal_mode=False)
     try:
         yield conn
         conn.commit()
@@ -257,6 +241,8 @@ def _payload_from_row(row: sqlite3.Row) -> dict[str, Any]:
         "updated_at": float(row["updated_at"]),
         "expires_at": float(row["expires_at"]),
         "confirmation_started_at": row["confirmation_started_at"],
+        "confirmation_lease_token": row["confirmation_lease_token"],
+        "confirmation_lease_until": row["confirmation_lease_until"],
         "confirmed_at": row["confirmed_at"],
     }
 
@@ -282,8 +268,8 @@ def _write_draft(conn: sqlite3.Connection, payload: dict[str, Any]) -> None:
             skill_id, run_after_create, intent_json, compiled_json, preview_json,
             last_changes_json, operation_id, task_id, root_task_id,
             plan_digest, created_at, updated_at, expires_at,
-            confirmation_started_at, confirmed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            confirmation_started_at, confirmed_at, confirmation_lease_token, confirmation_lease_until
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(draft_id) DO UPDATE SET
             revision = excluded.revision,
             status = excluded.status,
@@ -300,6 +286,8 @@ def _write_draft(conn: sqlite3.Connection, payload: dict[str, Any]) -> None:
             updated_at = excluded.updated_at,
             expires_at = excluded.expires_at,
             confirmation_started_at = excluded.confirmation_started_at,
+            confirmation_lease_token = excluded.confirmation_lease_token,
+            confirmation_lease_until = excluded.confirmation_lease_until,
             confirmed_at = excluded.confirmed_at
         """,
         (
@@ -334,6 +322,8 @@ def _write_draft(conn: sqlite3.Connection, payload: dict[str, Any]) -> None:
             payload["expires_at"],
             payload.get("confirmation_started_at"),
             payload.get("confirmed_at"),
+            payload.get("confirmation_lease_token") or "",
+            payload.get("confirmation_lease_until") or 0,
         ),
     )
 
@@ -523,6 +513,7 @@ def claim_workflow_draft_confirmation(
     draft_id: str,
     revision: int,
     now: float | None = None,
+    reclaim: bool = False,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     _validate_scope(canvas_id, draft_id)
     with _connect(project_dir) as conn:
@@ -552,6 +543,15 @@ def claim_workflow_draft_confirmation(
                 "status": "workflow_draft_already_confirmed",
                 "message": "该工作流方案已经创建，不会重复创建节点。",
             }
+        if (
+            reclaim and payload["status"] == "confirming"
+            and not payload["task_id"] and payload["confirmation_lease_until"] <= claim_time
+        ):
+            payload["confirmation_lease_token"] = uuid.uuid4().hex
+            payload["confirmation_lease_until"] = claim_time + CONFIRMATION_LEASE_SECONDS
+            payload["updated_at"] = claim_time
+            _write_draft(conn, payload)
+            return deepcopy(payload), None
         if payload["status"] in {"confirming", "submitted"}:
             return None, {
                 **public_workflow_draft(payload),
@@ -576,6 +576,8 @@ def claim_workflow_draft_confirmation(
             {
                 "status": "confirming",
                 "confirmation_started_at": now,
+                "confirmation_lease_token": uuid.uuid4().hex,
+                "confirmation_lease_until": now + CONFIRMATION_LEASE_SECONDS,
                 "updated_at": now,
                 "task_id": "",
                 "root_task_id": "",
@@ -593,6 +595,7 @@ def bind_workflow_draft_task(
     task_id: str,
     root_task_id: str,
     expected_confirmation_started_at: float | None = None,
+    expected_lease_token: str | None = None,
 ) -> dict[str, Any] | None:
     """Project the durable task identity onto its presentation draft."""
     _validate_scope(canvas_id, draft_id)
@@ -605,6 +608,8 @@ def bind_workflow_draft_task(
         payload = _read_draft(conn, canvas_id=canvas_id, draft_id=draft_id)
         if payload is None:
             return None
+        if expected_lease_token is not None and payload["confirmation_lease_token"] != expected_lease_token:
+            raise ValueError("workflow draft confirmation lease changed")
         if expected_confirmation_started_at is not None and (
             payload.get("confirmation_started_at") != expected_confirmation_started_at
             or payload.get("status") != "confirming"
@@ -629,6 +634,7 @@ def finish_workflow_draft_confirmation(
     expected_task_id: str = "",
     expected_revision: int | None = None,
     expected_confirmation_started_at: float | None = None,
+    expected_lease_token: str | None = None,
 ) -> dict[str, Any] | None:
     _validate_scope(canvas_id, draft_id)
     if outcome not in CONFIRMATION_OUTCOMES:
@@ -638,6 +644,8 @@ def finish_workflow_draft_confirmation(
         payload = _read_draft(conn, canvas_id=canvas_id, draft_id=draft_id)
         if payload is None:
             return None
+        if expected_lease_token is not None and payload["confirmation_lease_token"] != expected_lease_token:
+            raise ValueError("workflow draft confirmation lease changed")
         if expected_confirmation_started_at is not None and (
             payload.get("confirmation_started_at") != expected_confirmation_started_at
         ):
@@ -670,6 +678,8 @@ def finish_workflow_draft_confirmation(
             payload["confirmed_at"] = now
         elif outcome == "ready":
             payload["confirmation_started_at"] = None
+            payload["confirmation_lease_token"] = ""
+            payload["confirmation_lease_until"] = 0
         _write_draft(conn, payload)
         return deepcopy(payload)
 
